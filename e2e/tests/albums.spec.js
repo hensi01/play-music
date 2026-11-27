@@ -1,6 +1,5 @@
 const { test, expect } = require('playwright/test')
 const { mockActivatedPush, tokenFor } = require('./push-fixture.cjs')
-const { markPwaSeen } = require('./client-keys')
 const { registerCliente, stubStream, stubArtwork, expectNoOverflow } = require('./helpers')
 test.use({ serviceWorkers: 'block' })
 
@@ -21,7 +20,6 @@ const album = {
 test('cliente encontra álbuns, escolhe faixas e controla a fila', async ({ page }, testInfo) => {
   let albumSaved = false
   await mockActivatedPush(page, 'u1')
-  await markPwaSeen(page)
   await stubStream(page)
   await stubArtwork(page)
   await page.route('**/api/**', async (route) => {

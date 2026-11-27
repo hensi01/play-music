@@ -24,8 +24,20 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
+	var activationRequired bool
+	if !u.IsAdmin {
+		activationRequired, err = s.store.ActivationRequired(r.Context(), u.ID)
+		if err != nil {
+			handleStoreError(w, err)
+			return
+		}
+	}
 	formatPhone(u)
-	writeJSON(w, http.StatusOK, u)
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, struct {
+		*model.User
+		ActivationRequired bool `json:"activationRequired"`
+	}{u, activationRequired})
 }
 
 // appName is the product name served to the UI. It appears twice in the

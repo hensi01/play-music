@@ -5,26 +5,7 @@
   let deferredPrompt = null
   let activeOverlay = null
 
-  const SEEN_KEY = 'pm_pwa_seen'
-
-  function pwaSeen() {
-    try {
-      return sessionStorage.getItem(SEEN_KEY) === '1'
-    } catch {
-      return false
-    }
-  }
-
-  function markPwaSeen() {
-    try {
-      sessionStorage.setItem(SEEN_KEY, '1')
-    } catch {
-      /* storage indisponível */
-    }
-  }
-
-  function closeOverlay(markSeen = false) {
-    if (markSeen) markPwaSeen()
+  function closeOverlay() {
     if (!activeOverlay) return
     activeOverlay.remove()
     activeOverlay = null
@@ -32,7 +13,7 @@
   }
 
   function onOverlayKeydown(event) {
-    if (event.key === 'Escape') closeOverlay(true)
+    if (event.key === 'Escape') closeOverlay()
   }
 
   function fallbackLabel() {
@@ -41,18 +22,18 @@
       : 'Instale pelo menu do navegador'
   }
 
-  async function requestInstall(prompt, overlay) {
+  async function requestInstall(prompt, overlay, onFallback) {
     try {
       await prompt.prompt()
-      const choice = await prompt.userChoice
-      if (choice.outcome === 'accepted') closeOverlay()
-      else closeOverlay(true)
+      await prompt.userChoice
+      if (overlay === activeOverlay) closeOverlay()
     } catch {
       const button = overlay?.querySelector('[data-act="install"]')
       if (button) {
         button.disabled = false
         button.textContent = fallbackLabel()
       }
+      onFallback?.(fallbackLabel())
     }
   }
 
@@ -102,17 +83,14 @@
     return card
   }
 
-  function show(force = false) {
-    if (
-      window.__pmPlatform.isInstalled() || activeOverlay ||
-      (!force && (window.__pmPlatform.admin || window.__pmPlatform.onAdminLogin() || pwaSeen() || window.__pmPlatform.gateVisible))
-    ) return
+  function show() {
+    if (window.__pmPlatform.isInstalled() || activeOverlay) return
 
     const overlay = document.createElement('div')
     overlay.className = 'pwa-overlay'
     overlay.appendChild(buildCard())
     overlay.addEventListener('click', (event) => {
-      if (event.target === overlay) closeOverlay(true)
+      if (event.target === overlay) closeOverlay()
     })
     activeOverlay = overlay
     document.body.appendChild(overlay)
@@ -121,18 +99,15 @@
 
   window.__pmPlatform.dismissInstall = () => closeOverlay()
 
-  window.__pmPlatform.install = function () {
+  window.__pmPlatform.install = function (onFallback) {
     if (window.__pmPlatform.isInstalled()) return
     if (deferredPrompt) {
       const prompt = deferredPrompt
       deferredPrompt = null
-      requestInstall(prompt, activeOverlay)
+      void requestInstall(prompt, activeOverlay, onFallback)
       return
     }
-    show(true)
+    if (onFallback) onFallback(fallbackLabel())
+    else show()
   }
-
-  window.addEventListener('load', () => {
-    setTimeout(show, 1500)
-  })
 })()

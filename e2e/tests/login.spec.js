@@ -8,7 +8,6 @@ const {
   CLIENT_PHONE,
   CLIENT_NAME,
   USER_PLACEHOLDER,
-  dismissPwa,
   trackConsole,
   expectClean,
   loginAdmin,
@@ -56,7 +55,6 @@ test.describe('Login', () => {
     // The admin form lives only at /admin/login; the client login screen has no
     // admin entry, so the wrong-password case starts there.
     await page.goto('/admin/login')
-    await dismissPwa(page)
     await page.getByPlaceholder(USER_PLACEHOLDER).fill(ADMIN_USER)
     await page.getByPlaceholder('Senha').fill('senha-errada-123')
     await page.getByRole('button', { name: 'Entrar no painel' }).click()
@@ -85,7 +83,6 @@ test.describe('Login', () => {
     await page.goto('/')
     await page.evaluate(([key, t]) => localStorage.setItem(key, t), [TOKEN_KEY, expired])
     await page.reload()
-    await dismissPwa(page)
 
     await expect(page.locator('.login-screen')).toBeVisible()
     await expect(page.locator('.app-shell')).toHaveCount(0)

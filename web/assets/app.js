@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, phoneMask, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, decodeBase64URL } from './api.js'
+import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, phoneMask, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, QUALIFIED_LISTEN_EVENT, ACTIVATION_REQUIRED_EVENT, decodeBase64URL } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtDurationLong, pluralize } from './format.js'
 import * as player from './player.js'
@@ -96,6 +96,7 @@ function setAuth(patch) {
   const nextId = Object.hasOwn(patch, 'user') ? (patch.user?.id || null) : previousId
   if (previousId !== nextId) {
     clearPendingAPIKey()
+    window.__pmPlatform.dismissInstall?.()
     sessionEpoch++
     playlistsCache = []
     libData = null
@@ -106,11 +107,15 @@ function setAuth(patch) {
     player.clearSession()
   }
   auth = { ...auth, ...patch }
-  window.__pmPlatform.admin = !!auth.user?.isAdmin
-  if (window.__pmPlatform.admin) window.__pmPlatform.dismissInstall?.()
   if (previousId !== nextId) { notificationGateSeq++; notificationGateNeedsRedirect = false; notificationGate = { userId: nextId, status: 'checking' } }
   render()
-  if (previousId !== nextId && nextId) void reconcilePushSubscription(nextId).finally(() => { if (auth.user?.id === nextId) void verifyNotificationGate(nextId) })
+  if (previousId !== nextId && nextId) {
+    const epoch = sessionEpoch
+    if (!requiresActivation()) void loadPlaylists()
+    void reconcilePushSubscription(nextId).finally(() => {
+      if (sessionEpoch === epoch) void verifyNotificationGate(nextId)
+    })
+  }
 }
 
 window.addEventListener('storage', (event) => {
@@ -148,11 +153,9 @@ async function doLogin(mode, credential, password) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  setToken(res.token)
-  setAuth({
-    user: { id: res.id, username: res.username, phone: res.phone, name: res.name, isAdmin: res.isAdmin },
-    loading: false,
-  })
+  const { token, ...user } = res
+  setToken(token)
+  setAuth({ user, loading: false })
 }
 
 function doLogout() {
@@ -1289,17 +1292,54 @@ async function reconcilePushSubscription(userId) {
   })
 }
 
+function requiresActivation() {
+  return auth.user?.activationRequired === true && !auth.user.isAdmin && !isChatGPTBrowser()
+}
+
+function needsInstallation() {
+  return requiresActivation() && !window.__pmPlatform.isInstalled()
+}
+
+function stopForActivation() {
+  if (notificationGateNeedsRedirect) return
+  notificationGateNeedsRedirect = true
+  player.clearSession()
+}
+
+function requireActivation(userId) {
+  if (auth.user?.id !== userId || tokenUserId() !== userId || auth.user.activationRequired === true) return
+  auth.user = { ...auth.user, activationRequired: true }
+  void verifyNotificationGate(userId)
+}
+
+async function refreshActivationRequirement(userId) {
+  if (auth.user?.id !== userId || tokenUserId() !== userId || auth.user.isAdmin || isChatGPTBrowser() || requiresActivation()) return
+  const epoch = sessionEpoch
+  try {
+    const user = await endpoints.me()
+    if (epoch === sessionEpoch && user.id === userId && user.activationRequired === true) requireActivation(userId)
+  } catch { /* A later listen, foreground check or 428 can refresh the requirement. */ }
+}
+
 async function verifyNotificationGate(userId) {
   if (auth.user?.id !== userId) return
   const seq = ++notificationGateSeq
+  if (needsInstallation()) {
+    stopForActivation()
+    render()
+    return
+  }
   if (isChatGPTBrowser()) {
     notificationGate = { userId, status: 'unsupported' }
     notificationGateNeedsRedirect = false
     if (seq === notificationGateSeq && auth.user?.id === userId) render()
     return
   }
-  notificationGate = { userId, status: 'checking' }
-  if (auth.user?.id === userId) render()
+  const wasAllowed = notificationGate.status === 'allowed'
+  if (!wasAllowed && requiresActivation()) {
+    notificationGate = { userId, status: 'checking' }
+    render()
+  }
   let allowed = false
   try {
     ensurePushAccount(userId)
@@ -1316,38 +1356,57 @@ async function verifyNotificationGate(userId) {
   } catch { /* Stay on the activation screen until verification succeeds. */ }
   if (seq !== notificationGateSeq || auth.user?.id !== userId) return
   notificationGate = { userId, status: allowed ? 'allowed' : 'required' }
-  if (!allowed && !auth.user.isAdmin) { notificationGateNeedsRedirect = true; player.clearSession() }
-  if (allowed && notificationGateNeedsRedirect) {
+  if (requiresActivation() && (!allowed || needsInstallation())) stopForActivation()
+  if (allowed && notificationGateNeedsRedirect && !needsInstallation()) {
     notificationGateNeedsRedirect = false
     if (window.location.hash !== '#/') navigate('/')
   }
   render()
-  if (allowed) void loadPlaylists()
+  if (allowed && !wasAllowed && requiresActivation() && !needsInstallation()) void loadPlaylists()
 }
 function installButton() {
   if (window.__pmPlatform.isInstalled()) return null
   return el('button', { class: 'install-app-btn', type: 'button', onclick: () => window.__pmPlatform.install?.() }, 'Instalar aplicativo')
 }
 function renderNotificationGate() {
-  window.__pmPlatform.gateVisible = true
   window.__pmPlatform.dismissInstall?.()
   root.innerHTML = ''
+  const install = needsInstallation()
   const checking = notificationGate.status === 'checking'
+  const installStatus = el('p', { class: 'notification-gate-status', role: 'status' })
+  const installAction = el('button', { class: 'btn-accent', type: 'button', onclick: () => {
+    window.__pmPlatform.install?.((label) => {
+      installStatus.textContent = `${label}. Se precisar, abra o Mi Ritmo em um navegador compatível com a instalação de aplicativos.`
+    })
+  } }, 'Instalar aplicativo')
+  const installInstructions = window.__pmPlatform.isIOS()
+    ? 'No Safari, toque em Compartilhar e em Adicionar à Tela de Início. Depois, abra o Mi Ritmo pela tela de início.'
+    : 'Instale pelo botão ou pelo menu do navegador. Depois, abra o Mi Ritmo pelo ícone do aplicativo.'
   const bell = el('span', { class: 'promo-icon', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>' })
   root.append(el('main', { class: 'notification-gate' },
     el('div', { class: 'notification-gate-brand' }, icon('music'), el('strong', {}, 'Mi Ritmo')),
     el('section', { class: 'notification-gate-content', 'aria-labelledby': 'notification-gate-title' },
       bell,
-      el('p', { class: 'promo-eyebrow' }, 'FIQUE POR DENTRO'),
-      el('h1', { id: 'notification-gate-title' }, checking ? 'Verificando notificações' : 'Ative as notificações'),
-      el('p', { class: 'promo-description' }, checking ? 'Estamos preparando seu acesso.' : 'Permita as notificações para continuar e receber avisos e novidades do Mi Ritmo.'),
-      checking ? spinner('Só um instante…') : notificationSettingsCard(true))))
+      el('h1', { id: 'notification-gate-title' }, install ? 'Instale o Mi Ritmo' : checking ? 'Verificando notificações' : 'Ative as notificações'),
+      el('p', { class: 'promo-description' }, install ? installInstructions : checking ? 'Estamos preparando seu acesso.' : 'Permita as notificações para continuar e receber avisos e novidades do Mi Ritmo.'),
+      install ? el('div', {}, installAction, installStatus) : checking ? spinner('Só um instante…') : notificationSettingsCard(true))))
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && auth.user) void verifyNotificationGate(auth.user.id)
+  if (document.visibilityState !== 'visible' || !auth.user) return
+  void refreshActivationRequirement(auth.user.id)
+  void verifyNotificationGate(auth.user.id)
+})
+window.addEventListener(QUALIFIED_LISTEN_EVENT, (event) => { void refreshActivationRequirement(event.detail) })
+window.addEventListener(ACTIVATION_REQUIRED_EVENT, (event) => {
+  if (event.detail !== auth.user?.id) return
+  if (requiresActivation() && notificationGate.status === 'allowed') void verifyNotificationGate(event.detail)
+  else requireActivation(event.detail)
 })
 window.addEventListener('appinstalled', () => render())
+window.matchMedia('(display-mode: standalone)').addEventListener?.('change', () => {
+  if (auth.user) void verifyNotificationGate(auth.user.id)
+})
 
 function notificationSettingsCard(required = false) {
   const userId = auth.user?.id
@@ -2083,8 +2142,6 @@ function notificationInbox() {
 // ---------- Render ----------
 
 function render() {
-  // pwa.js checks this instead of querying app.js's markup.
-  window.__pmPlatform.gateVisible = false
   if (auth.loading) {
     root.innerHTML = ''
     root.append(el('div', { class: 'loading-screen' }, icon('music'), 'Carregando…'))
@@ -2101,8 +2158,10 @@ function render() {
     return
   }
 
-  const notificationsSatisfied = notificationGate.status === 'allowed' || notificationGate.status === 'unsupported'
-  if (!auth.user.isAdmin && (notificationGate.userId !== auth.user.id || !notificationsSatisfied)) { renderNotificationGate(); return }
+  if (requiresActivation() && (needsInstallation() || notificationGate.userId !== auth.user.id || notificationGate.status !== 'allowed')) {
+    renderNotificationGate()
+    return
+  }
 
   const onNavigate = () => {
     menuOpen = false

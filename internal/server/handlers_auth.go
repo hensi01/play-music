@@ -38,7 +38,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	writeLoginResponse(w, u, false, token)
+	activationRequired, err := s.store.ActivationRequired(r.Context(), u.ID)
+	if err != nil {
+		handleStoreError(w, err)
+		return
+	}
+	writeLoginResponse(w, u, false, token, activationRequired)
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
@@ -59,28 +64,30 @@ func (s *Server) loginAdmin(w http.ResponseWriter, r *http.Request, req loginReq
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	writeLoginResponse(w, u, true, token)
+	writeLoginResponse(w, u, true, token, false)
 }
 
 // session is the identity a login or registration returns: the token plus the
 // fields the client needs to start a session.
 type session struct {
-	Token    string `json:"token"`
-	ID       string `json:"id"`
-	Username string `json:"username,omitempty"`
-	Name     string `json:"name"`
-	Phone    string `json:"phone,omitempty"`
-	IsAdmin  bool   `json:"isAdmin"`
+	Token              string `json:"token"`
+	ID                 string `json:"id"`
+	Username           string `json:"username,omitempty"`
+	Name               string `json:"name"`
+	Phone              string `json:"phone,omitempty"`
+	IsAdmin            bool   `json:"isAdmin"`
+	ActivationRequired bool   `json:"activationRequired"`
 }
 
-func writeLoginResponse(w http.ResponseWriter, u model.User, isAdmin bool, token string) {
+func writeLoginResponse(w http.ResponseWriter, u model.User, isAdmin bool, token string, activationRequired bool) {
 	formatPhone(&u)
 	writeJSON(w, http.StatusOK, session{
-		Token:    token,
-		ID:       u.ID,
-		Username: u.Username,
-		Name:     u.Name,
-		Phone:    u.Phone,
-		IsAdmin:  isAdmin,
+		Token:              token,
+		ID:                 u.ID,
+		Username:           u.Username,
+		Name:               u.Name,
+		Phone:              u.Phone,
+		IsAdmin:            isAdmin,
+		ActivationRequired: activationRequired,
 	})
 }

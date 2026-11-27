@@ -25,9 +25,31 @@ type listenSignal struct {
 	At     time.Time
 }
 
+const activationListenLimit = 10
+
 func (s *Store) RegisterQualifiedListen(ctx context.Context, userID, songID, playID string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO qualified_listens(user_id,song_id,play_id) VALUES($1,$2,$3) ON CONFLICT(user_id,play_id) DO NOTHING`, userID, songID, playID)
+	_, err := s.pool.Exec(ctx, `
+		WITH listen AS (
+			INSERT INTO qualified_listens(user_id,song_id,play_id) VALUES($1,$2,$3)
+			ON CONFLICT(user_id,play_id) DO NOTHING
+			RETURNING user_id, song_id
+		)
+		UPDATE users
+		SET activation_song_ids = array_append(activation_song_ids, listen.song_id)
+		FROM listen
+		WHERE users.id = listen.user_id
+		  AND cardinality(activation_song_ids) < $4
+		  AND NOT (listen.song_id = ANY(activation_song_ids))
+	`, userID, songID, playID, activationListenLimit)
 	return err
+}
+
+func (s *Store) ActivationRequired(ctx context.Context, userID string) (bool, error) {
+	var required bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT cardinality(activation_song_ids) >= $2 FROM users WHERE id = $1`,
+		userID, activationListenLimit).Scan(&required)
+	return required, err
 }
 
 func (s *Store) Recommendations(ctx context.Context, userID string) (Recommendations, error) {

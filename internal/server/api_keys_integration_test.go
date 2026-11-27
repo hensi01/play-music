@@ -56,7 +56,8 @@ func TestAPIKeyLifecyclePostgres(t *testing.T) {
 		}
 	}
 	clientID := store.NewID()
-	if _, err := pool.Exec(ctx, `INSERT INTO users(id,name,password_hash,is_admin) VALUES($1,'client','unused',false)`, clientID); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO users(id,name,password_hash,activation_song_ids)
+		VALUES($1,'client','unused',ARRAY(SELECT n::text FROM generate_series(1,10) AS n))`, clientID); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id=$1", clientID) }()

@@ -25,9 +25,5 @@
     // Written by pwa.js once it wires the install flow.
     install: null,
     dismissInstall: null,
-    // Written by app.js: whether the admin UI is showing, and whether the
-    // notification gate currently owns the screen.
-    admin: false,
-    gateVisible: false,
   }
 })()

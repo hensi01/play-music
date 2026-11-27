@@ -193,12 +193,12 @@ func (s *Server) pushAccessAllowed(w http.ResponseWriter, r *http.Request, userI
 			(strings.HasPrefix(r.URL.Path, "/api/stream/") || strings.HasPrefix(r.URL.Path, "/api/artwork/"))) {
 		return true
 	}
-	active, err := s.store.PushAccessActive(r.Context(), userID)
+	allowed, err := s.store.PushAccessAllowed(r.Context(), userID)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Não foi possível verificar notificações")
 		return false
 	}
-	if !active {
+	if !allowed {
 		writeError(w, http.StatusPreconditionRequired, "Ative as notificações para usar o aplicativo")
 		return false
 	}

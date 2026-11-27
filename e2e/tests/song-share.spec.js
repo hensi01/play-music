@@ -1,5 +1,5 @@
 const { test, expect } = require('playwright/test')
-const { dismissPwa, PHONE_PLACEHOLDER } = require('./helpers')
+const { PHONE_PLACEHOLDER } = require('./helpers')
 
 test.use({ serviceWorkers: 'block' })
 
@@ -20,7 +20,6 @@ async function prepare(page, allowed) {
     return route.fulfill({ json: path === '/api/home' ? { sections: [] } : [] })
   })
   await page.goto('/#/song/song-123')
-  await dismissPwa(page)
   await page.getByPlaceholder(PHONE_PLACEHOLDER).fill('11987654321')
   await page.getByRole('button', { name: 'Entrar' }).click()
 }

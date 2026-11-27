@@ -559,6 +559,10 @@
                     },
                     "isAdmin": {
                       "type": "boolean"
+                    },
+                    "activationRequired": {
+                      "type": "boolean",
+                      "description": "Indica se a conta atingiu 10 músicas diferentes com escuta qualificada."
                     }
                   }
                 }
@@ -635,6 +639,10 @@
                     },
                     "isAdmin": {
                       "type": "boolean"
+                    },
+                    "activationRequired": {
+                      "type": "boolean",
+                      "description": "Indica se a conta atingiu 10 músicas diferentes com escuta qualificada."
                     }
                   }
                 }
@@ -1086,7 +1094,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/User"
+                  "allOf": [
+                    { "$ref": "#/components/schemas/User" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "activationRequired": {
+                          "type": "boolean",
+                          "description": "Indica se a conta atingiu 10 músicas diferentes com escuta qualificada."
+                        }
+                      },
+                      "required": ["activationRequired"]
+                    }
+                  ]
                 }
               }
             }
@@ -1099,9 +1119,6 @@
           },
           "403": {
             "description": "Sem permissão"
-          },
-          "428": {
-            "description": "Ative notificações na conta"
           }
         },
         "security": [
@@ -1242,7 +1259,7 @@
           }
         },
         "operationId": "post_api_me_listens",
-        "description": "Registrar escuta."
+        "description": "Registra uma escuta qualificada. Após 10 músicas diferentes, as rotas protegidas exigem notificações ativas na conta."
       }
     },
     "/api/home": {
@@ -3745,6 +3762,10 @@
                     },
                     "isAdmin": {
                       "type": "boolean"
+                    },
+                    "activationRequired": {
+                      "type": "boolean",
+                      "description": "Indica se a conta atingiu 10 músicas diferentes com escuta qualificada."
                     }
                   }
                 }

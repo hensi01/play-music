@@ -51,7 +51,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
-	writeLoginResponse(w, *u, false, token)
+	writeLoginResponse(w, *u, false, token, false)
 }
 
 // randomSecret is the unusable password hash given to phone-only accounts: they

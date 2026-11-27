@@ -10,7 +10,7 @@ exports.mockActivatedPush = async (page, userId) => {
     const registration = { pushManager: { getSubscription: async () => subscription } }
     Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { ready: Promise.resolve(registration), addEventListener() {}, register: async () => registration } })
     Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} })
-    Object.defineProperty(window, 'Notification', { configurable: true, value: { permission: 'granted' } })
+    Object.defineProperty(window, 'Notification', { configurable: true, value: { permission: 'granted', requestPermission: async () => 'granted' } })
   }, { id: userId, ownerKey: PUSH_OWNER_KEY, stateKey: pushStateKey(userId) })
 }
 exports.tokenFor = (id) => `x.${Buffer.from(JSON.stringify({ uid: id })).toString('base64url')}.x`

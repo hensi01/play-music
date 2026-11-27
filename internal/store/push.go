@@ -67,15 +67,17 @@ const (
 	CampaignUnknown   = "unknown"
 )
 
-// PushAccessActive reports whether the user has any active subscription. A
-// browser subscription can belong to several accounts, so the association lives
-// in push_subscription_users, not on the row itself.
-func (s *Store) PushAccessActive(ctx context.Context, userID string) (bool, error) {
-	var active bool
-	err := s.pool.QueryRow(ctx,
-		"SELECT EXISTS(SELECT 1 FROM push_subscriptions p JOIN push_subscription_users u ON u.endpoint=p.endpoint WHERE u.user_id=$1 AND p.active)",
-		userID).Scan(&active)
-	return active, err
+// PushAccessAllowed permits accounts in the listening trial or with an active subscription.
+func (s *Store) PushAccessAllowed(ctx context.Context, userID string) (bool, error) {
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM users WHERE id = $1 AND cardinality(activation_song_ids) < $2
+		) OR EXISTS (
+			SELECT 1 FROM push_subscriptions p JOIN push_subscription_users u ON u.endpoint = p.endpoint
+			WHERE u.user_id = $1 AND p.active
+		)`, userID, activationListenLimit).Scan(&allowed)
+	return allowed, err
 }
 
 func (s *Store) PushEndpointActive(ctx context.Context, endpoint, userID string) (bool, error) {

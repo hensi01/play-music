@@ -1,10 +1,8 @@
 const { test, expect } = require('playwright/test')
-const { markPwaSeen } = require('./client-keys')
 const { registerCliente, expectNoOverflow } = require('./helpers')
 test.use({ serviceWorkers: 'block' })
 
 test('navegação responsiva mantém acesso ao catálogo e ao player', async ({ page }, testInfo) => {
-  await markPwaSeen(page)
   const song = { id: 'song-1', title: 'Música teste', artist: 'Banda', duration: 90 }
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname

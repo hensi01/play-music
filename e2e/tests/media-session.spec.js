@@ -54,10 +54,6 @@ test('player móvel e comandos Media Session mantêm faixa e posição sincroniz
   })
 
   await page.setViewportSize({ width: 375, height: 812 })
-  await page.goto('/')
-  const installOverlay = page.locator('.pwa-overlay')
-  await installOverlay.waitFor({ state: 'visible', timeout: 7000 })
-  await installOverlay.click({ position: { x: 1, y: 1 } })
   await page.goto('/admin/login')
   await page.getByPlaceholder(USER_PLACEHOLDER).fill('teste')
   await page.getByPlaceholder('Senha').fill('teste')

@@ -1,7 +1,5 @@
 // Shared helpers for the Play Music e2e suite.
 // The Go server must be running on :4533 (webServer reuse in the config).
-// The PWA overlay re-appears ~1.5s after every real page load, so a spec
-// either calls markPwaSeen() (client-keys) or dismissPwa() before interacting.
 
 const fs = require('fs')
 const path = require('path')
@@ -70,27 +68,6 @@ function randomPhone() {
   return `(${ddd}) ${s.slice(0, 5)}-${s.slice(5)}`
 }
 
-// ---------- PWA overlay ----------
-
-// Simulates a browser that supports the native install prompt, then closes the
-// one-button overlay by clicking its backdrop.
-async function dismissPwa(page) {
-  await page.evaluate(() => {
-    const event = new Event('beforeinstallprompt', { cancelable: true })
-    event.prompt = () => Promise.resolve()
-    event.userChoice = Promise.resolve({ outcome: 'dismissed' })
-    window.dispatchEvent(event)
-  }).catch(() => {})
-  const overlay = page.locator('.pwa-overlay')
-  try {
-    await overlay.waitFor({ state: 'visible', timeout: 6000 })
-  } catch {
-    return
-  }
-  await overlay.click({ position: { x: 1, y: 1 } })
-  await overlay.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
-}
-
 // ---------- console error tracking (asserted zero per test) ----------
 
 // `ignore` is an optional predicate (text) => boolean to allow expected
@@ -119,7 +96,6 @@ function expectClean(testInfo, tracker, label = '') {
 
 async function loginAdmin(page) {
   await page.goto('/admin/login')
-  await dismissPwa(page)
   await page.getByPlaceholder(USER_PLACEHOLDER).fill(ADMIN_USER)
   await page.getByPlaceholder('Senha').fill(ADMIN_PASS)
   await page.getByRole('button', { name: 'Entrar' }).click()
@@ -128,7 +104,6 @@ async function loginAdmin(page) {
 
 async function loginCliente(page, phone = CLIENT_PHONE) {
   await page.goto('/')
-  await dismissPwa(page)
   await page.getByPlaceholder(PHONE_PLACEHOLDER).fill(phone)
   await page.getByRole('button', { name: 'Entrar' }).click()
   await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 15000 })
@@ -343,7 +318,6 @@ module.exports = {
   USER_PLACEHOLDER,
   randomName,
   randomPhone,
-  dismissPwa,
   trackConsole,
   expectClean,
   loginAdmin,

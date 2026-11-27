@@ -1,10 +1,8 @@
 const { test, expect } = require('playwright/test')
-const { markPwaSeen } = require('./client-keys')
 const { registerCliente, expectNoOverflow } = require('./helpers')
 test.use({ serviceWorkers: 'block' })
 
 test('cadastro gratuito e recomendações sem loja', async ({ page }) => {
-  await markPwaSeen(page)
   let registerPhone = ''
   const song = { id: 'song-1', title: 'Música recomendada', artist: 'Banda teste', artistId: 'artist-1', genre: 'Rock', format: 'mp3', duration: 90 }
   await page.route('**/api/**', async (route) => {

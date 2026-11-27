@@ -1,5 +1,5 @@
 const { test, expect } = require('playwright/test')
-const { markPwaSeen, AUTH_HEADER, TOKEN_KEY } = require('./client-keys')
+const { AUTH_HEADER, TOKEN_KEY } = require('./client-keys')
 const { logout, PHONE_PLACEHOLDER } = require('./helpers')
 test.use({ serviceWorkers: 'block' })
 
@@ -13,7 +13,6 @@ const STALE_DELAY_MS = 1600
 const STALE_RESPONSES = 2
 
 test('troca de conta limpa player e descarta playlists antigas', async ({ page }) => {
-  await markPwaSeen(page)
   let staleServed = 0
   let staleLanded = () => {}
   const staleSeen = new Promise((resolve) => {

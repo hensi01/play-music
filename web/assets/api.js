@@ -7,6 +7,8 @@ export const TOKEN_KEY = 'pm_token'
 export const RERENDER_EVENT = 'pm:rerender'
 export const UNAUTHORIZED_EVENT = 'pm:unauthorized'
 export const PLAYLISTS_CHANGED_EVENT = 'pm:playlists-changed'
+export const QUALIFIED_LISTEN_EVENT = 'pm:qualified-listen'
+export const ACTIVATION_REQUIRED_EVENT = 'pm:activation-required'
 
 // The ChatGPT/Codex preview browser cannot grant notification permission, so the
 // server lets it skip the push gate.
@@ -72,7 +74,8 @@ async function errorMessage(res, fallback) {
   return fallback
 }
 
-async function apiFetch(path, options = {}) {  const token = options.anonymous ? null : getToken()
+async function apiFetch(path, options = {}) {
+  const token = options.anonymous ? null : getToken()
   const headers = new Headers(options.headers)
   if (token) headers.set(AUTH_HEADER, `Bearer ${token}`)
   if (isChatGPTBrowser()) headers.set(PUSH_UNAVAILABLE_HEADER, '1')
@@ -91,6 +94,12 @@ async function apiFetch(path, options = {}) {  const token = options.anonymous ?
     throw new Error(await errorMessage(res, 'Não autenticado'))
   }
 
+  if (res.status === 428 && token) {
+    const userId = jwtClaims(token)?.uid
+    if (userId && userId === tokenUserId()) {
+      window.dispatchEvent(new CustomEvent(ACTIVATION_REQUIRED_EVENT, { detail: userId }))
+    }
+  }
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}`))
 
   if (res.status === 204) return undefined
