@@ -193,8 +193,21 @@ img {
   background: var(--surface-2, #1b1b20);
 }
 
+.sidebar-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .sidebar-header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   padding: 16px;
@@ -266,8 +279,6 @@ img {
 }
 
 .sidebar-playlists {
-  flex: 1;
-  overflow-y: auto;
   margin-top: 4px;
   padding: 0 12px 12px;
 }
@@ -301,6 +312,7 @@ img {
 }
 
 .sidebar-footer {
+  flex-shrink: 0;
   border-top: 1px solid var(--border-soft, rgba(42, 42, 42, 0.5));
   padding: 12px;
 }

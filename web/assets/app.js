@@ -2071,7 +2071,7 @@ function sidebarContent(onNavigate) {
 
   return el(
     'div',
-    { style: 'display:flex;flex-direction:column;height:100%' },
+    { class: 'sidebar-content' },
     el(
       'div',
       { class: 'sidebar-header' },
@@ -2079,33 +2079,37 @@ function sidebarContent(onNavigate) {
       el('button', { class: 'sidebar-close', 'aria-label': 'Fechar', onclick: onNavigate }, icon('x')),
     ),
     el(
-      'nav',
-      { class: 'sidebar-nav' },
-      nav('/', 'Início', 'home'),
-      nav('/search', 'Buscar', 'search'),
-      nav('/library', 'Sua Biblioteca', 'library'),
-      nav('/artists', 'Artistas', 'music'),
-      nav('/recommendations', 'Para você', 'heart'),
-      nav('/liked', 'Curtidas', 'heart'),
-      nav('/history', 'Histórico', 'clock'),
-      nav('/downloads', 'Downloads', 'download'),
-      auth.user?.isAdmin ? nav('/admin', 'Administração', 'settings') : null,
-    ),
-    el('div', { class: 'sidebar-playlists-label' }, el('span', {}, 'Playlists'), el('span', { html: icons.list })),
-    el(
       'div',
-      { class: 'sidebar-playlists' },
-      !auth.user
-        ? el('p', { class: 'playlists-empty' }, 'Entre para criar playlists')
-        : (playlistsCache ?? []).length === 0
-          ? el('p', { class: 'playlists-empty' }, 'Nenhuma playlist ainda')
-          : playlistsCache.map((pl) =>
-              el(
-                'button',
-                { class: `playlist-link ${path === `/playlist/${pl.id}` ? 'active' : ''}`, onclick: () => { onNavigate?.(); navigate(`/playlist/${pl.id}`) } },
-                pl.name,
+      { class: 'sidebar-scroll' },
+      el(
+        'nav',
+        { class: 'sidebar-nav' },
+        nav('/', 'Início', 'home'),
+        nav('/search', 'Buscar', 'search'),
+        nav('/library', 'Sua Biblioteca', 'library'),
+        nav('/artists', 'Artistas', 'music'),
+        nav('/recommendations', 'Para você', 'heart'),
+        nav('/liked', 'Curtidas', 'heart'),
+        nav('/history', 'Histórico', 'clock'),
+        nav('/downloads', 'Downloads', 'download'),
+        auth.user?.isAdmin ? nav('/admin', 'Administração', 'settings') : null,
+      ),
+      el('div', { class: 'sidebar-playlists-label' }, el('span', {}, 'Playlists'), el('span', { html: icons.list })),
+      el(
+        'div',
+        { class: 'sidebar-playlists' },
+        !auth.user
+          ? el('p', { class: 'playlists-empty' }, 'Entre para criar playlists')
+          : (playlistsCache ?? []).length === 0
+            ? el('p', { class: 'playlists-empty' }, 'Nenhuma playlist ainda')
+            : playlistsCache.map((pl) =>
+                el(
+                  'button',
+                  { class: `playlist-link ${path === `/playlist/${pl.id}` ? 'active' : ''}`, onclick: () => { onNavigate?.(); navigate(`/playlist/${pl.id}`) } },
+                  pl.name,
+                ),
               ),
-            ),
+      ),
     ),
     el(
       'div',

@@ -1,5 +1,7 @@
 const { test, expect } = require('playwright/test')
-const { registerCliente, expectNoOverflow } = require('./helpers')
+const { registerCliente, expectNoOverflow, stubArtwork, stubStream } = require('./helpers')
+const { TOKEN_KEY } = require('./client-keys')
+const { tokenFor } = require('./push-fixture.cjs')
 test.use({ serviceWorkers: 'block' })
 
 test('navegação responsiva mantém acesso ao catálogo e ao player', async ({ page }, testInfo) => {
@@ -38,4 +40,41 @@ test('navegação responsiva mantém acesso ao catálogo e ao player', async ({ 
   const metrics = await page.evaluate(() => ({ main: document.querySelector('.main-area').getBoundingClientRect().height }))
   await expectNoOverflow(page)
   expect(metrics.main).toBeGreaterThan(150)
+})
+
+test('o player mantém o usuário acessível quando o menu lateral precisa rolar', async ({ page }, testInfo) => {
+  const mobile = testInfo.project.name === 'mobile'
+  await page.setViewportSize(mobile ? { width: 375, height: 460 } : { width: 1440, height: 540 })
+  const user = { id: 'layout-admin', name: 'Admin de teste', username: 'admin', isAdmin: true }
+  await page.addInitScript(({ key, token }) => localStorage.setItem(key, token), { key: TOKEN_KEY, token: tokenFor(user.id) })
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/me') return route.fulfill({ json: user })
+    if (path === '/api/home') return route.fulfill({ json: { sections: [{ title: 'Músicas', songs: [{ id: 'layout-track', title: 'Faixa de teste', duration: 30, format: 'wav' }] }] } })
+    if (path === '/api/playlists') return route.fulfill({ json: Array.from({ length: 20 }, (_, i) => ({ id: String(i), name: `Playlist ${i + 1}` })) })
+    return route.fulfill({ json: [] })
+  })
+  await stubArtwork(page)
+  await stubStream(page)
+  await page.goto('/')
+  await page.locator('.card-play').first().click()
+  const player = page.locator('.bottom-bar')
+  await expect(player).toBeVisible()
+
+  if (mobile) await page.getByRole('button', { name: 'Abrir menu' }).click()
+  const sidebar = page.locator(mobile ? '.mobile-sidebar' : '.sidebar')
+  const userFooter = sidebar.locator('.sidebar-footer')
+  const accountButton = sidebar.getByRole('button', { name: 'Configurações' })
+  await expect(userFooter).toBeInViewport({ ratio: 0.99 })
+  await accountButton.click({ trial: true })
+  if (!mobile) {
+    const { y, height } = await userFooter.boundingBox()
+    expect(y + height).toBeLessThanOrEqual((await player.boundingBox()).y)
+  }
+
+  const lastPlaylist = sidebar.getByRole('button', { name: 'Playlist 20', exact: true })
+  await lastPlaylist.scrollIntoViewIfNeeded()
+  await expect(lastPlaylist).toBeInViewport({ ratio: 0.99 })
+  await expect(userFooter).toBeInViewport({ ratio: 0.99 })
+  await accountButton.click({ trial: true })
 })
