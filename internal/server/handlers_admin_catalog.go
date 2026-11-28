@@ -68,6 +68,72 @@ func (s *Server) handleAdminPlaylists(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, playlists)
 }
 
+func (s *Server) handleAdminDeletePlaylist(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteAdminPlaylist(r.Context(), id); err != nil {
+		s.log.Error("delete playlist", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "Não foi possível excluir a playlist. Tente novamente.")
+		return
+	}
+	writeNoContent(w)
+}
+
+func (s *Server) handleAdminArtists(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("includeEmpty") != "true" {
+		s.handleArtists(w, r)
+		return
+	}
+	artists, err := s.store.GetAdminArtists(r.Context())
+	if err != nil {
+		handleStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, artists)
+}
+
+func (s *Server) handleAdminDeleteArtist(w http.ResponseWriter, r *http.Request) {
+	ctx, id := r.Context(), r.PathValue("id")
+	unlock := s.scanner.LockCatalog()
+	defer unlock()
+	if err := s.deleteAdminArtist(ctx, id); err != nil {
+		s.log.Error("delete artist", "id", id, "err", err)
+		if errors.Is(err, store.ErrStale) {
+			writeError(w, http.StatusConflict, "O artista ainda tem músicas vinculadas. Tente novamente.")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Não foi possível concluir a exclusão do artista. Tente novamente.")
+		return
+	}
+	writeNoContent(w)
+}
+
+func (s *Server) deleteAdminArtist(ctx context.Context, id string) error {
+	songIDs, err := s.store.ArtistSongIDs(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, songID := range songIDs {
+		err := s.store.DeleteArtistSong(ctx, songID, id, s.storage.Remove)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			s.log.Error("delete artist song", "artist", id, "song", songID, "err", err)
+			return err
+		}
+		s.artwork.Invalidate(songID)
+	}
+	albumIDs, err := s.store.DeleteArtist(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, albumID := range albumIDs {
+		s.artwork.Invalidate(albumID)
+	}
+	s.artwork.Invalidate(id)
+	return nil
+}
+
 // deleteAdminSong runs with the scanner's catalog lock held. A repeated request
 // is successful when the song was already removed.
 func (s *Server) deleteAdminSong(ctx context.Context, id string) error {
@@ -86,11 +152,9 @@ func (s *Server) deleteAdminSong(ctx context.Context, id string) error {
 
 func (s *Server) handleAdminDeleteSong(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var err error
-	s.scanner.WithCatalogLock(func() {
-		err = s.deleteAdminSong(r.Context(), id)
-	})
-	if err != nil {
+	unlock := s.scanner.LockCatalog()
+	defer unlock()
+	if err := s.deleteAdminSong(r.Context(), id); err != nil {
 		s.log.Error("delete song", "id", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível excluir a música. Tente novamente.")
 		return
@@ -125,19 +189,19 @@ func (s *Server) handleAdminDeleteSongs(w http.ResponseWriter, r *http.Request) 
 
 	results := make([]songDeletionResult, 0, len(req.SongIDs))
 	seen := make(map[string]bool, len(req.SongIDs))
-	s.scanner.WithCatalogLock(func() {
-		for _, id := range req.SongIDs {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			result := songDeletionResult{ID: id}
-			if err := s.deleteAdminSong(r.Context(), id); err != nil {
-				s.log.Error("delete song", "id", id, "err", err)
-				result.Error = "Não foi possível excluir a música"
-			}
-			results = append(results, result)
+	unlock := s.scanner.LockCatalog()
+	defer unlock()
+	for _, id := range req.SongIDs {
+		if seen[id] {
+			continue
 		}
-	})
+		seen[id] = true
+		result := songDeletionResult{ID: id}
+		if err := s.deleteAdminSong(r.Context(), id); err != nil {
+			s.log.Error("delete song", "id", id, "err", err)
+			result.Error = "Não foi possível excluir a música"
+		}
+		results = append(results, result)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }

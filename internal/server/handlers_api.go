@@ -993,6 +993,8 @@ func (s *Server) handleAdminUploadSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer in.Close()
+	unlock := s.scanner.LockCatalog()
+	defer unlock()
 	if err := s.storage.Put(r.Context(), key, size, contentType, in); err != nil {
 		s.log.Error("upload put", "key", key, "err", err)
 		writeError(w, http.StatusInternalServerError, "Falha ao enviar para o armazenamento")

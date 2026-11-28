@@ -105,6 +105,11 @@ Admin (JWT + `is_admin`):
 - `GET|POST /api/admin/categories`, `GET|PUT|DELETE /api/admin/categories/{id}`
   (organização de músicas nas categorias)
 - `GET /api/admin/albums`, `GET /api/admin/artists`
+- Com sessão administrativa, `DELETE /api/admin/playlists/{id}` exclui uma playlist
+  de qualquer usuário e preserva as faixas no catálogo.
+- Com sessão administrativa, `DELETE /api/admin/artists/{id}` exclui o artista,
+  todas as faixas vinculadas e seus áudios ativos no MinIO. As playlists que
+  incluíam essas faixas são preservadas.
 - `POST /api/admin/albums/{id}/photo` (multipart `photo`, máx 15MB),
   `DELETE /api/admin/albums/{id}/photo` (volta à capa embutida)
 - `POST /api/scan` (varredura manual)
@@ -164,13 +169,14 @@ incerta é marcado para revisão; não é repetido automaticamente.
 
 A documentação interativa pública está disponível em `/docs/`; o contrato OpenAPI
 está em `/docs/openapi.json`. A documentação não precisa de autenticação para ser
-consultada. As rotas de usuário utilizam o JWT emitido em `/auth/login`; as rotas
-administrativas aceitam esse JWT ou o cabeçalho `X-API-Key`.
+consultada. As rotas de usuário utilizam o JWT emitido em `/auth/login`. As rotas
+administrativas aceitam o JWT emitido em `/auth/admin/login`. Consulte o contrato
+OpenAPI para identificar as operações que também aceitam `X-API-Key`.
 
 No painel **Administração → Chaves API**, um administrador autenticado pode criar
 ou revogar chaves. O segredo é exibido somente no momento da criação; armazene-o
-com segurança. Cada chave tem acesso a **todas as rotas administrativas**, inclusive
-criar e revogar outras chaves. Ao revogar uma chave comprometida, revise e revogue
+com segurança. Cada chave pode criar e revogar outras chaves. Ao revogar uma
+chave comprometida, revise e revogue
 separadamente quaisquer outras chaves que possam ter sido criadas por ela.
 
 Uma chave deixa de funcionar se for revogada, se seu proprietário deixar de ser

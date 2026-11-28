@@ -130,20 +130,21 @@ func (s *Server) routes() []route {
 		{"PUT /api/admin/users/{id}", requireAdmin(s.handleAdminUpdateUser)},
 		{"DELETE /api/admin/users/{id}", requireAdmin(s.handleAdminDeleteUser)},
 
-		// Admin catalogue. The album and artist listings are the public ones;
-		// only the admin route needs the admin credential.
+		// Admin catalogue.
 		{"GET /api/admin/categories", requireAdmin(s.handleCategories)},
 		{"POST /api/admin/categories", requireAdmin(s.handleAdminCreateCategory)},
 		{"GET /api/admin/categories/{id}", requireAdmin(s.handleAdminCategoryDetail)},
 		{"PUT /api/admin/categories/{id}", requireAdmin(s.handleAdminUpdateCategory)},
 		{"DELETE /api/admin/categories/{id}", requireAdmin(s.handleAdminDeleteCategory)},
 		{"GET /api/admin/albums", requireAdmin(s.handleAlbums)},
-		{"GET /api/admin/artists", requireAdmin(s.handleArtists)},
+		{"GET /api/admin/artists", requireAdmin(s.handleAdminArtists)},
+		{"DELETE /api/admin/artists/{id}", s.requireAdminSession(s.handleAdminDeleteArtist)},
 		{"GET /api/admin/songs", requireAdmin(s.handleAdminSongs)},
 		{"POST /api/admin/songs", requireAdmin(s.handleAdminUploadSong)},
 		{"DELETE /api/admin/songs/{id}", s.requireAdminSession(s.handleAdminDeleteSong)},
 		{"POST /api/admin/songs/bulk-delete", s.requireAdminSession(s.handleAdminDeleteSongs)},
 		{"GET /api/admin/playlists", s.requireAdminSession(s.handleAdminPlaylists)},
+		{"DELETE /api/admin/playlists/{id}", s.requireAdminSession(s.handleAdminDeletePlaylist)},
 		{"PUT /api/admin/songs/{id}/country", requireAdmin(s.handleAdminUpdateSongCountry)},
 		{"POST /api/admin/albums/{id}/photo", requireAdmin(s.uploadPhoto(store.EntityAlbum))},
 		{"DELETE /api/admin/albums/{id}/photo", requireAdmin(s.deletePhoto(store.EntityAlbum))},

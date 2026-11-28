@@ -43,7 +43,9 @@ func TestPublicSwaggerFilesAndAdminSecurity(t *testing.T) {
 		t.Fatal("upload sem autenticação por chave na documentação")
 	}
 	sessionOnly := map[string]bool{
+		"delete /api/admin/artists/{id}":    true,
 		"get /api/admin/playlists":          true,
+		"delete /api/admin/playlists/{id}":  true,
 		"delete /api/admin/songs/{id}":      true,
 		"post /api/admin/songs/bulk-delete": true,
 	}

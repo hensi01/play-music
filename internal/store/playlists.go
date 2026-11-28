@@ -144,6 +144,11 @@ func (s *Store) DeletePlaylist(ctx context.Context, userID, id string) error {
 	return notFoundIfEmpty(tag, err)
 }
 
+func (s *Store) DeleteAdminPlaylist(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, "DELETE FROM playlists WHERE id=$1", id)
+	return err
+}
+
 func (s *Store) AddPlaylistTracks(ctx context.Context, userID, id string, songIDs []string) error {
 	if err := s.validateSongIDs(ctx, songIDs); err != nil {
 		return err

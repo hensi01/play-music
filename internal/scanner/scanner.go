@@ -170,11 +170,11 @@ func (s *Scanner) processAudio(ctx context.Context, a audioObj, prev store.SongF
 	return audioResult{updated: 1}
 }
 
-// WithCatalogLock prevents catalog deletion from racing a scan of the bucket.
-func (s *Scanner) WithCatalogLock(fn func()) {
+// LockCatalog coordinates catalog deletion, scans, and upload indexing.
+// The caller must defer the returned unlock function.
+func (s *Scanner) LockCatalog() func() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	fn()
+	return s.mu.Unlock
 }
 
 func (s *Scanner) IndexFile(ctx context.Context, key, displayName string) (*model.Song, error) {

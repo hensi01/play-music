@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, detectCountryFromPhone, tokenUserId, RERENDER_EVENT } from './api.js'
+import { api, endpoints, artworkUrl, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, detectCountryFromPhone, tokenUserId, RERENDER_EVENT, PLAYLISTS_CHANGED_EVENT } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtMB, pluralize } from './format.js'
 
@@ -22,6 +22,10 @@ export function renderAdmin() {
   const page = document.createElement('div')
   page.className = 'page-padding'
   const songsView = { page: 1, sort: 'createdAt', order: 'desc', selected: new Map(), deleting: false, message: '' }
+  const deleteViews = {
+    artists: { pendingId: null, error: '' },
+    playlists: { pendingId: null, error: '' },
+  }
 
   const tabs = el(
     'div',
@@ -29,6 +33,7 @@ export function renderAdmin() {
     el('button', { class: `tab-btn ${adminTab === 'users' ? 'active' : ''}`, onclick: () => { adminTab = 'users'; refresh() } }, 'Usuários'),
     el('button', { class: `tab-btn ${adminTab === 'categories' ? 'active' : ''}`, onclick: () => { adminTab = 'categories'; refresh() } }, 'Categorias'),
     el('button', { class: `tab-btn ${adminTab === 'songs' ? 'active' : ''}`, onclick: () => { adminTab = 'songs'; refresh() } }, 'Músicas'),
+    el('button', { class: `tab-btn ${adminTab === 'artists' ? 'active' : ''}`, onclick: () => { adminTab = 'artists'; refresh() } }, 'Artistas'),
     el('button', { class: `tab-btn ${adminTab === 'playlists' ? 'active' : ''}`, onclick: () => { adminTab = 'playlists'; refresh() } }, 'Playlists'),
     el('button', { class: `tab-btn ${adminTab === 'notifications' ? 'active' : ''}`, onclick: () => { adminTab = 'notifications'; refresh() } }, 'Notificações'),
     el('button', { class: `tab-btn ${adminTab === 'ads' ? 'active' : ''}`, onclick: () => { adminTab = 'ads'; refresh() } }, 'Anúncios'),
@@ -40,7 +45,7 @@ export function renderAdmin() {
   page.append(wrap)
 
   async function refresh() {
-    const names = ['users', 'categories', 'songs', 'playlists', 'notifications', 'ads', 'api-keys']
+    const names = ['users', 'categories', 'songs', 'artists', 'playlists', 'notifications', 'ads', 'api-keys']
     tabs.querySelectorAll('button').forEach((tab, index) => {
       const selected = names[index] === adminTab
       tab.classList.toggle('active', selected)
@@ -52,7 +57,7 @@ export function renderAdmin() {
     if (adminTab === 'users') await renderUsers(wrap, seq)
     else if (adminTab === 'categories') await renderCategories(wrap, seq)
     else if (adminTab === 'songs') await renderSongs(wrap, seq, songsView, refresh)
-    else if (adminTab === 'playlists') await renderPlaylists(wrap, seq)
+    else if (adminTab === 'artists' || adminTab === 'playlists') await renderCatalogList(wrap, seq, adminTab, deleteViews[adminTab], refresh)
     else if (adminTab === 'notifications') renderNotifications(wrap)
     else if (adminTab === 'ads') await renderAds(wrap, seq)
     else if (adminTab === 'api-keys') renderAPIKeys(wrap)
@@ -582,24 +587,59 @@ async function deleteCategory(c) {
   }
 }
 
-async function renderPlaylists(wrap, seq) {
+async function renderCatalogList(wrap, seq, tab, view, refresh) {
+  const isArtist = tab === 'artists'
+  if (view.error) wrap.append(el('p', { role: 'alert' }, view.error))
+  let items
   try {
-    const playlists = await endpoints.admin.playlists()
-    if (!isAdminRefreshCurrent(seq)) return
-    const table = el('div', { class: 'admin-table' })
-    if (!playlists.length) table.append(el('p', { class: 'empty-state' }, 'Nenhuma playlist cadastrada.'))
-    for (const playlist of playlists) {
-      table.append(el('div', { class: 'admin-row' },
-        el('div', { class: 'admin-row-main' },
-          el('p', { class: 'admin-row-title' }, playlist.name),
-          el('p', { class: 'admin-row-sub' }, playlist.ownerName),
-        ),
-        el('p', { class: 'admin-row-sub' }, pluralize(playlist.songCount, 'faixa', 'faixas')),
-      ))
-    }
-    wrap.append(table)
+    items = await endpoints.admin[tab]()
   } catch (err) {
-    if (isAdminRefreshCurrent(seq)) wrap.append(el('p', { role: 'alert' }, err.message))
+    if (isAdminRefreshCurrent(seq)) {
+      wrap.append(el('p', { role: 'alert' }, err.message), el('button', { class: 'btn-secondary', onclick: refresh }, 'Tentar novamente'))
+    }
+    return
+  }
+  if (!isAdminRefreshCurrent(seq)) return
+  const table = el('div', { class: 'admin-table' })
+  const buttons = []
+  if (!items.length) table.append(el('p', { class: 'empty-state' }, isArtist ? 'Nenhum artista cadastrado.' : 'Nenhuma playlist cadastrada.'))
+  for (const item of items) {
+    const main = el('div', { class: 'admin-row-main' }, el('p', { class: 'admin-row-title' }, item.name))
+    if (!isArtist) main.append(el('p', { class: 'admin-row-sub' }, item.ownerName))
+    const button = el('button', {
+      class: 'btn-secondary admin-danger',
+      'aria-label': `Excluir ${item.name}`,
+      onclick: () => remove(item, button),
+    }, item.id === view.pendingId ? 'Excluindo…' : 'Excluir')
+    button.disabled = view.pendingId !== null
+    buttons.push(button)
+    table.append(el('div', { class: 'admin-row' }, main,
+      el('p', { class: 'admin-row-sub' }, pluralize(item.songCount, 'faixa', 'faixas')),
+      button,
+    ))
+  }
+  wrap.append(table)
+
+  async function remove(item, button) {
+    if (view.pendingId !== null) return
+    const message = isArtist
+      ? `Excluir o artista “${item.name}”? Todas as músicas vinculadas serão apagadas permanentemente do armazenamento, inclusive as de outros países e as que estão em playlists.`
+      : `Excluir a playlist “${item.name}” de ${item.ownerName}? As músicas continuarão disponíveis no catálogo.`
+    if (!window.confirm(message)) return
+    view.pendingId = item.id
+    view.error = ''
+    button.textContent = 'Excluindo…'
+    buttons.forEach((action) => { action.disabled = true })
+    try {
+      if (isArtist) await endpoints.admin.deleteArtist(item.id)
+      else await endpoints.admin.deletePlaylist(item.id)
+      window.dispatchEvent(new Event(PLAYLISTS_CHANGED_EVENT))
+    } catch (err) {
+      view.error = err.message
+    } finally {
+      view.pendingId = null
+      if (wrap.isConnected && adminTab === tab) refresh()
+    }
   }
 }
 

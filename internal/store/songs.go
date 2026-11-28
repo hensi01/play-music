@@ -83,9 +83,17 @@ func (s *Store) SongExists(ctx context.Context, id string) (bool, error) {
 // DeleteSong removes the audio before committing the catalogue deletion. The
 // row stays available for a retry if storage or the transaction fails.
 func (s *Store) DeleteSong(ctx context.Context, id string, removeAudio func(context.Context, string) error) error {
+	return s.deleteSong(ctx, id, "", removeAudio)
+}
+
+func (s *Store) DeleteArtistSong(ctx context.Context, id, artistID string, removeAudio func(context.Context, string) error) error {
+	return s.deleteSong(ctx, id, artistID, removeAudio)
+}
+
+func (s *Store) deleteSong(ctx context.Context, id, artistID string, removeAudio func(context.Context, string) error) error {
 	return dbTx(ctx, s, func(q queryer) error {
 		var path string
-		err := q.QueryRow(ctx, "DELETE FROM songs WHERE id=$1 RETURNING path", id).Scan(&path)
+		err := q.QueryRow(ctx, "DELETE FROM songs WHERE id=$1 AND ($2='' OR artist_id=$2) RETURNING path", id, artistID).Scan(&path)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

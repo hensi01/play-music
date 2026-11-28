@@ -3173,7 +3173,60 @@
           }
         ],
         "operationId": "get_api_admin_artists",
+        "parameters": [
+          {
+            "name": "includeEmpty",
+            "in": "query",
+            "description": "Inclui artistas sem faixas vinculadas.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
         "description": "Listar artistas para administração."
+      }
+    },
+    "/api/admin/artists/{id}": {
+      "delete": {
+        "summary": "Excluir artista",
+        "description": "Exclui o artista e todas as faixas vinculadas, incluindo seus arquivos de áudio ativos no armazenamento. Uma falha pode deixar parte das faixas já removidas. É possível repetir a solicitação.",
+        "tags": [
+          "Administração"
+        ],
+        "operationId": "delete_api_admin_artist",
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "O artista foi excluído ou já estava ausente."
+          },
+          "401": {
+            "description": "Autenticação inválida"
+          },
+          "403": {
+            "description": "Sem permissão"
+          },
+          "409": {
+            "description": "O artista ainda tem músicas vinculadas. Tente novamente."
+          },
+          "500": {
+            "description": "Não foi possível concluir a exclusão."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/admin/songs": {
@@ -3504,6 +3557,45 @@
             "description": "Sem permissão"
           }
         }
+      }
+    },
+    "/api/admin/playlists/{id}": {
+      "delete": {
+        "summary": "Excluir playlist",
+        "description": "Exclui uma playlist de qualquer usuário e suas entradas. As faixas continuam no catálogo.",
+        "tags": [
+          "Administração"
+        ],
+        "operationId": "delete_api_admin_playlist",
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "A playlist foi excluída ou já estava ausente."
+          },
+          "401": {
+            "description": "Autenticação inválida"
+          },
+          "403": {
+            "description": "Sem permissão"
+          },
+          "500": {
+            "description": "Não foi possível concluir a exclusão."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/admin/albums/{id}/photo": {

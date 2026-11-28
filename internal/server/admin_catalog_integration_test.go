@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -74,14 +75,14 @@ func TestAdminCatalogPaginationAndDeletion(t *testing.T) {
 	}
 	var bucketMu sync.Mutex
 	bucket := map[string]bool{"track-01.mp3": true, "track-26.mp3": true}
-	failFirst := true
+	rejectDeleteKey := "track-01.mp3"
 	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bucketMu.Lock()
 		defer bucketMu.Unlock()
 		key := strings.TrimPrefix(r.URL.Path, "/test-catalog/")
 		switch r.Method {
 		case http.MethodDelete:
-			if key == "track-01.mp3" && failFirst {
+			if key == rejectDeleteKey {
 				w.Header().Set("Content-Type", "application/xml")
 				w.WriteHeader(http.StatusForbidden)
 				io.WriteString(w, "<Error><Code>AccessDenied</Code></Error>")
@@ -106,7 +107,11 @@ func TestAdminCatalogPaginationAndDeletion(t *testing.T) {
 			w.Header().Set("Content-Type", "application/xml")
 			io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents>
 			  <Key>old.m3u</Key><Size>12</Size><LastModified>2025-01-01T00:00:00Z</LastModified>
-			  </Contents></ListBucketResult>`)
+			  </Contents>`)
+			for key := range bucket {
+				fmt.Fprintf(w, `<Contents><Key>%s</Key><Size>42</Size><LastModified>2025-01-01T00:00:00Z</LastModified></Contents>`, key)
+			}
+			io.WriteString(w, "</ListBucketResult>")
 		default:
 			t.Errorf("unexpected storage method: %s", r.Method)
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -153,6 +158,7 @@ func TestAdminCatalogPaginationAndDeletion(t *testing.T) {
 
 	const songsURL = "/api/admin/songs"
 	const playlistsURL = "/api/admin/playlists"
+	const artistsURL = "/api/admin/artists"
 	const bulkURL = songsURL + "/bulk-delete"
 	const singleURL = songsURL + "/song-01"
 	call("GET", playlistsURL, owner, "", 403)
@@ -164,12 +170,16 @@ func TestAdminCatalogPaginationAndDeletion(t *testing.T) {
 	if err := json.Unmarshal(call("POST", "/api/admin/api-keys", admin, `{"name":"Fixture"}`, 201), &integration); err != nil || integration.Key == "" {
 		t.Fatalf("creating integration key: %v", err)
 	}
-	keyRequest := httptest.NewRequest(http.MethodDelete, singleURL, nil)
-	keyRequest.Header.Set(apiKeyHeader, integration.Key)
-	keyResponse := httptest.NewRecorder()
-	handler.ServeHTTP(keyResponse, keyRequest)
-	if keyResponse.Code != http.StatusUnauthorized {
-		t.Fatalf("integration key deletion: status %d, want 401", keyResponse.Code)
+	for _, url := range []string{singleURL, playlistsURL + "/" + playlist.ID, artistsURL + "/target"} {
+		call("DELETE", url, "", "", 401)
+		call("DELETE", url, owner, "", 403)
+		keyRequest := httptest.NewRequest(http.MethodDelete, url, nil)
+		keyRequest.Header.Set(apiKeyHeader, integration.Key)
+		keyResponse := httptest.NewRecorder()
+		handler.ServeHTTP(keyResponse, keyRequest)
+		if keyResponse.Code != http.StatusUnauthorized {
+			t.Fatalf("integration key deletion of %s: status %d, want 401", url, keyResponse.Code)
+		}
 	}
 	call("POST", bulkURL, admin, `{"songIds":["song-01"," "]}`, 400)
 	call("GET", songsURL+"?page=0", admin, "", 400)
@@ -249,7 +259,7 @@ func TestAdminCatalogPaginationAndDeletion(t *testing.T) {
 	// leaves the song visible for retry, even when the object is already gone.
 	bucketMu.Lock()
 	stillPresent := bucket["track-01.mp3"]
-	failFirst = false
+	rejectDeleteKey = ""
 	bucketMu.Unlock()
 	if !stillPresent {
 		t.Fatal("storage failure removed the object")
@@ -271,4 +281,108 @@ func TestAdminCatalogPaginationAndDeletion(t *testing.T) {
 		t.Fatalf("deleted song after rescan: %v", err)
 	}
 	checkPlaylist(0)
+
+	exec(`INSERT INTO artists(id, name) VALUES ('target', 'Alvo'), ('other', 'Outro'), ('empty', 'Vazio');
+		INSERT INTO albums(id, name, artist_id) VALUES ('empty-album', 'Solo', 'target'), ('shared-album', 'Coletânea', 'target');
+		UPDATE songs SET artist_id='target', album_id='empty-album', country='br' WHERE id='song-02';
+		UPDATE songs SET artist_id='target', album_id='shared-album', country='co' WHERE id='song-03';
+		UPDATE songs SET artist_id='other', album_id='shared-album' WHERE id='song-04';
+		UPDATE songs SET size=42, mtime='2025-01-01T00:00:00Z' WHERE id IN ('song-02','song-03','song-04');
+		INSERT INTO category_artists(category_id, artist_id) VALUES ('cat', 'target');
+		INSERT INTO category_albums(category_id, album_id) VALUES ('cat','empty-album'), ('cat','shared-album');
+		INSERT INTO category_songs(category_id, song_id) VALUES ('cat', 'song-02'), ('cat', 'song-03'), ('cat', 'song-04');
+		INSERT INTO history(user_id, song_id) VALUES ('owner', 'song-02'), ('owner', 'song-03'), ('owner', 'song-04');
+		INSERT INTO user_likes(user_id, entity_type, entity_id)
+		VALUES ('owner','artist','target'), ('owner','album','empty-album'), ('owner','album','shared-album'),
+		       ('owner','song','song-02'), ('owner','song','song-03'), ('owner','song','song-04');
+		INSERT INTO artworks(entity_type, entity_id, data)
+		VALUES ('artist','target','cover'), ('album','empty-album','cover'), ('album','shared-album','cover'),
+		       ('song','song-02','cover'), ('song','song-03','cover'), ('song','song-04','cover')`)
+	bucketMu.Lock()
+	bucket["track-02.mp3"], bucket["track-03.mp3"], bucket["track-04.mp3"] = true, true, true
+	rejectDeleteKey = "track-03.mp3"
+	bucketMu.Unlock()
+
+	addPlaylist := func(name string, tracks ...string) string {
+		t.Helper()
+		p, err := st.CreatePlaylist(ctx, "owner", name, "", tracks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ID
+	}
+	deletedPlaylist := addPlaylist("Descartável", "song-02")
+	keptPlaylist := addPlaylist("Mista", "song-02", "song-04", "song-03")
+	call("DELETE", "/api/playlists/"+deletedPlaylist, admin, "", 404)
+	call("DELETE", playlistsURL+"/"+deletedPlaylist, admin, "", 204)
+	call("DELETE", playlistsURL+"/"+deletedPlaylist, admin, "", 204)
+	call("GET", "/api/playlists/"+deletedPlaylist, owner, "", 404)
+	call("GET", "/api/songs/song-02", admin, "", 200)
+	checkObject := func(key string, want bool) {
+		t.Helper()
+		if exists, err := strg.ObjectExists(ctx, key); err != nil || exists != want {
+			t.Fatalf("object %s exists=%t, want %t: %v", key, exists, want, err)
+		}
+	}
+	checkObject("track-02.mp3", true)
+
+	listArtists := func(url string) map[string]int {
+		t.Helper()
+		var artists []model.Artist
+		if err := json.Unmarshal(call("GET", url, admin, "", 200), &artists); err != nil {
+			t.Fatal(err)
+		}
+		counts := make(map[string]int, len(artists))
+		for _, artist := range artists {
+			counts[artist.ID] = artist.SongCount
+		}
+		return counts
+	}
+	if _, found := listArtists(artistsURL)["empty"]; found {
+		t.Fatal("the existing artist list should still omit artists with no tracks")
+	}
+	if counts := listArtists(artistsURL + "?includeEmpty=true"); counts["target"] != 2 || counts["empty"] != 0 || len(counts) != 3 {
+		t.Fatalf("unexpected administrative artist counts: %v", counts)
+	}
+	call("DELETE", artistsURL+"/empty", admin, "", 204)
+	call("DELETE", artistsURL+"/target", admin, "", 500)
+	if counts := listArtists(artistsURL + "?includeEmpty=true"); counts["target"] != 1 {
+		t.Fatalf("artist and failed track should remain available for retry: %v", counts)
+	}
+	checkObject("track-02.mp3", false)
+	checkObject("track-03.mp3", true)
+	bucketMu.Lock()
+	rejectDeleteKey = ""
+	bucketMu.Unlock()
+
+	call("DELETE", artistsURL+"/target", admin, "", 204)
+	call("DELETE", artistsURL+"/target", admin, "", 204)
+	call("GET", "/api/artists/target", admin, "", 404)
+	call("GET", "/api/songs/song-02", admin, "", 404)
+	call("GET", "/api/songs/song-03", admin, "", 404)
+	call("GET", "/api/songs/song-04", admin, "", 200)
+	checkObject("track-03.mp3", false)
+	checkObject("track-04.mp3", true)
+	p, err := st.GetPlaylist(ctx, "owner", keptPlaylist)
+	if err != nil || len(p.Songs) != 1 || p.Songs[0].Song.ID != "song-04" {
+		t.Fatalf("playlist should retain the other artist's track: %+v, %v", p, err)
+	}
+	assertCount := func(sql string, want int) {
+		t.Helper()
+		var got int
+		if err := pool.QueryRow(ctx, sql).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s: count %d, want %d (%v)", sql, got, want, err)
+		}
+	}
+	assertCount("SELECT count(*) FROM albums WHERE id='empty-album'", 0)
+	assertCount("SELECT count(*) FROM albums WHERE id='shared-album' AND artist_id IS NULL", 1)
+	assertCount("SELECT count(*) FROM category_artists WHERE artist_id='target'", 0)
+	assertCount("SELECT count(*) FROM category_albums WHERE category_id='cat'", 1)
+	assertCount("SELECT count(*) FROM category_songs WHERE category_id='cat'", 1)
+	assertCount("SELECT count(*) FROM history WHERE user_id='owner'", 1)
+	assertCount("SELECT count(*) FROM artworks", 2)
+	assertCount("SELECT count(*) FROM user_likes WHERE user_id='owner'", 2)
+	sc.Run(ctx)
+	call("GET", "/api/artists/target", admin, "", 404)
+	call("GET", "/api/songs/song-04", admin, "", 200)
 }
