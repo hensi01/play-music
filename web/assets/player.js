@@ -29,52 +29,70 @@ audio.addEventListener('seeked', resetListenAnchor)
 // events must not overwrite the real play state.
 let switching = false
 let adGate = false, adPlayer = null, adGeneration = 0, songsSinceAd = 0, adIndex = 0, gateOverlay = null
+let trackFinished = false
 
-async function afterSong() {
-  if (adGate) return
-  const hasNext = state.repeat || state.currentIndex + 1 < state.queue.length || (state.shuffle && state.queue.length > 1)
-  if (!hasNext) { next(); return }
+function afterSong() {
+  if (adGate || !state.current || trackFinished) return
+  trackFinished = true
+  songsSinceAd++
+  if (state.repeat) playAfterAd(replayCurrent)
+  else next()
+}
+
+function replayCurrent() {
+  trackFinished = false
+  startListening(state.current)
+  audio.currentTime = 0
+  playAudio()
+}
+
+function resumeCurrent() {
+  if (adGate || !state.current) return
+  if (trackFinished) playAfterAd(replayCurrent)
+  else playAudio()
+}
+
+function playAfterAd(continuePlayback) {
+  if (!songsSinceAd) { continuePlayback(); return }
   adGate = true
   const generation = ++adGeneration
-  songsSinceAd++
+  if (!audio.paused) audio.pause()
   set({ playing: false })
   setMediaSessionPlaybackState(false)
   if ('mediaSession' in navigator) { try { navigator.mediaSession.setPositionState() } catch { /* unsupported */ } }
   const proceed = () => {
     if (generation !== adGeneration) return
     adGate = false; adPlayer = null; gateOverlay?.remove(); gateOverlay = null
-    if (state.repeat) { if (state.current) startListening(state.current); audio.currentTime = 0; playAudio() }
-    else next()
-    updateMediaSession()
+    continuePlayback()
   }
-  gateOverlay = document.createElement('section'); gateOverlay.className = 'ad-overlay'
-  gateOverlay.setAttribute('aria-label', 'Publicidade')
+  const overlay = document.createElement('section'); overlay.className = 'ad-overlay'
+  overlay.setAttribute('aria-label', 'Publicidade')
+  gateOverlay = overlay
   const message = document.createElement('p'); message.setAttribute('role', 'status'); message.textContent = 'Preparando próxima música…'
   const retry = document.createElement('button'); retry.className = 'btn-primary'; retry.textContent = 'Tentar novamente'; retry.hidden = true
-  gateOverlay.append(message, retry); document.body.append(gateOverlay)
+  overlay.append(message, retry)
   const load = async () => {
     retry.hidden = true; message.textContent = 'Preparando próxima música…'
     try {
       const config = await api.fetch('/api/ads', { signal: AbortSignal.timeout(15000) })
       if (generation !== adGeneration) return
-      const start = () => {
-        if (generation !== adGeneration) return
-        if (!config.ads?.length || songsSinceAd < config.frequency) { proceed(); return }
-        const ad = config.ads[adIndex++ % config.ads.length]; songsSinceAd = 0
-        gateOverlay.remove(); gateOverlay = null
-        adPlayer = showAd(ad, proceed, setMediaSessionPlaybackState)
-        if ('mediaSession' in navigator && typeof globalThis.MediaMetadata === 'function') {
-          try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Publicidade', artist: ad.name }) } catch { /* unsupported */ }
-        }
+      if (!config.ads?.length || songsSinceAd < config.frequency) { proceed(); return }
+      const ad = config.ads[adIndex % config.ads.length]
+      adPlayer = showAd(ad, proceed, setMediaSessionPlaybackState)
+      adIndex++
+      songsSinceAd = 0
+      overlay.remove(); gateOverlay = null
+      if ('mediaSession' in navigator && typeof globalThis.MediaMetadata === 'function') {
+        try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Publicidade', artist: ad.name }) } catch { /* unsupported */ }
       }
-      start()
     } catch {
       if (generation !== adGeneration) return
+      if (!overlay.isConnected) document.body.append(overlay)
       message.textContent = 'Não foi possível carregar a publicidade.'; retry.textContent = 'Tentar novamente'; retry.onclick = load; retry.hidden = false
     }
   }
   retry.onclick = load
-  await load()
+  void load()
 }
 
 export function resolveDuration(...candidates) {
@@ -190,7 +208,7 @@ function updateMediaSession() {
     }
   } catch {
   }
-  setMediaSessionAction('play', () => { if (!adGate) playAudio() })
+  setMediaSessionAction('play', resumeCurrent)
   setMediaSessionAction('pause', () => { if (!adGate) audio.pause() })
   setMediaSessionAction('previoustrack', () => prev())
   setMediaSessionAction('nexttrack', () => next())
@@ -256,6 +274,7 @@ function updateMediaSessionPosition() {
 }
 
 function loadAndPlay(song) {
+  trackFinished = false
   startListening(song)
   switching = true
   state.pendingSeek = null
@@ -272,9 +291,13 @@ export function playContext(songs, index) {
   if (adGate) return
   const song = songs[index]
   if (!song) return
-  set({ queue: songs, currentIndex: index, current: song, progress: 0 })
-  loadAndPlay(song)
-  updateMediaSession()
+  const begin = () => {
+    set({ queue: songs, currentIndex: index, current: song, progress: 0 })
+    loadAndPlay(song)
+    updateMediaSession()
+  }
+  if (trackFinished) playAfterAd(begin)
+  else begin()
 }
 
 export function addToQueue(song) {
@@ -284,6 +307,7 @@ export function addToQueue(song) {
 
 export function clearSession() {
   adGeneration++; adGate = false; adPlayer?.cleanup(); adPlayer = null; gateOverlay?.remove(); gateOverlay = null; songsSinceAd = 0; adIndex = 0
+  trackFinished = false
   listenTracker = null
   switching = false
   audio.pause()
@@ -297,7 +321,7 @@ export function togglePlay() {
   if (adGate) return
   if (!state.current) return
   if (state.playing) audio.pause()
-  else playAudio()
+  else resumeCurrent()
 }
 
 export function next() {
@@ -327,9 +351,12 @@ export function next() {
     idx = 0
   }
   const song = queue[idx]
-  set({ currentIndex: idx, current: song, progress: 0 })
-  loadAndPlay(song)
-  updateMediaSession()
+  if (!trackFinished) songsSinceAd++
+  playAfterAd(() => {
+    set({ currentIndex: idx, current: song, progress: 0 })
+    loadAndPlay(song)
+    updateMediaSession()
+  })
 }
 
 export function prev() {

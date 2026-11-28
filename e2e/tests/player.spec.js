@@ -12,6 +12,7 @@ async function setupPlayer(page) {
   const clean = trackConsole(page)
   await loginAdmin(page)
   await stubStream(page)
+  await page.route('**/api/ads', (route) => route.fulfill({ json: { frequency: 1, ads: [] } }))
   return clean
 }
 

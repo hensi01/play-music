@@ -40,8 +40,6 @@ test('player móvel e comandos Media Session mantêm faixa e posição sincroniz
     contentType: 'application/json',
     body: JSON.stringify({ token, id: 'media-admin', username: 'teste', name: 'Admin de teste', isAdmin: true }),
   }))
-  await stubStream(page)
-  await stubArtwork(page)
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/home') {
@@ -50,8 +48,13 @@ test('player móvel e comandos Media Session mantêm faixa e posição sincroniz
     if (path === '/api/recommendations') {
       return route.fulfill({ json: { songs: [], artists: [], tastes: [] } })
     }
+    if (path === '/api/ads') {
+      return route.fulfill({ json: { frequency: 1, ads: [] } })
+    }
     return route.fulfill({ json: [] })
   })
+  await stubStream(page)
+  await stubArtwork(page)
 
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto('/admin/login')
