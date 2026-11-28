@@ -24,20 +24,12 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
-	var activationRequired bool
-	if !u.IsAdmin {
-		activationRequired, err = s.store.ActivationRequired(r.Context(), u.ID)
-		if err != nil {
-			handleStoreError(w, err)
-			return
-		}
-	}
 	formatPhone(u)
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, struct {
 		*model.User
 		ActivationRequired bool `json:"activationRequired"`
-	}{u, activationRequired})
+	}{u, false})
 }
 
 // appName is the product name served to the UI. It appears twice in the
@@ -113,8 +105,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if searchAll || typ == "playlists" {
-		if res.Playlists, err = s.store.SearchPlaylists(ctx, userIDOf(ctx), q, 20); err != nil {
+	if uid := userIDOf(ctx); uid != "" && (searchAll || typ == "playlists") {
+		if res.Playlists, err = s.store.SearchPlaylists(ctx, uid, q, 20); err != nil {
 			handleStoreError(w, err)
 			return
 		}
@@ -132,14 +124,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			handleStoreError(w, err)
 			return
 		}
-		if err = s.store.ApplyArtistLikes(ctx, userIDOf(ctx), res.Artists); err != nil {
+		if uid := userIDOf(ctx); uid != "" {
+			if err = s.store.ApplyArtistLikes(ctx, uid, res.Artists); err != nil {
+				handleStoreError(w, err)
+				return
+			}
+		}
+	}
+	if uid := userIDOf(ctx); uid != "" {
+		if err = s.store.ApplyAlbumLikes(ctx, uid, res.Albums); err != nil {
 			handleStoreError(w, err)
 			return
 		}
-	}
-	if err = s.store.ApplyAlbumLikes(ctx, userIDOf(ctx), res.Albums); err != nil {
-		handleStoreError(w, err)
-		return
 	}
 	if !s.addLikes(w, r, res.Songs) {
 		return
@@ -183,9 +179,11 @@ func (s *Server) handleAlbums(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
-	if err = s.store.ApplyAlbumLikes(ctx, userIDOf(ctx), albums); err != nil {
-		handleStoreError(w, err)
-		return
+	if uid := userIDOf(ctx); uid != "" {
+		if err = s.store.ApplyAlbumLikes(ctx, uid, albums); err != nil {
+			handleStoreError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, albums)
 }
@@ -206,12 +204,14 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	album.Songs = songs
-	liked, err := s.store.LikedSet(ctx, userIDOf(ctx), store.EntityAlbum, album.ID)
-	if err != nil {
-		handleStoreError(w, err)
-		return
+	if uid := userIDOf(ctx); uid != "" {
+		liked, err := s.store.LikedSet(ctx, uid, store.EntityAlbum, album.ID)
+		if err != nil {
+			handleStoreError(w, err)
+			return
+		}
+		album.Liked = liked
 	}
-	album.Liked = liked
 	writeJSON(w, http.StatusOK, album)
 }
 
@@ -222,9 +222,11 @@ func (s *Server) handleArtists(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
-	if err = s.store.ApplyArtistLikes(ctx, userIDOf(ctx), artists); err != nil {
-		handleStoreError(w, err)
-		return
+	if uid := userIDOf(ctx); uid != "" {
+		if err = s.store.ApplyArtistLikes(ctx, uid, artists); err != nil {
+			handleStoreError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, artists)
 }
@@ -263,12 +265,14 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 	if !s.addLikes(w, r, songs) || !s.addLikes(w, r, top) {
 		return
 	}
-	liked, err := s.store.LikedSet(ctx, userIDOf(ctx), store.EntityArtist, artist.ID)
-	if err != nil {
-		handleStoreError(w, err)
-		return
+	if uid := userIDOf(ctx); uid != "" {
+		liked, err := s.store.LikedSet(ctx, uid, store.EntityArtist, artist.ID)
+		if err != nil {
+			handleStoreError(w, err)
+			return
+		}
+		artist.Liked = liked
 	}
-	artist.Liked = liked
 	writeJSON(w, http.StatusOK, artistDetail{
 		Artist:   *artist,
 		Songs:    songs,
@@ -1060,7 +1064,11 @@ func (s *Server) handleAdminUploadSong(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addLikes(w http.ResponseWriter, r *http.Request, songs []model.Song) bool {
-	if err := s.store.ApplySongLikes(r.Context(), userIDOf(r.Context()), songs); err != nil {
+	uid := userIDOf(r.Context())
+	if uid == "" {
+		return true
+	}
+	if err := s.store.ApplySongLikes(r.Context(), uid, songs); err != nil {
 		handleStoreError(w, err)
 		return false
 	}

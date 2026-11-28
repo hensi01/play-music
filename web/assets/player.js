@@ -1,4 +1,4 @@
-import { api, endpoints, streamUrl, artworkUrl, tokenUserId, QUALIFIED_LISTEN_EVENT } from './api.js'
+import { api, endpoints, streamUrl, artworkUrl, tokenUserId } from './api.js'
 import { createListenTracker, sampleListen } from './listening.js'
 import { showAd } from './ads.js'
 
@@ -17,9 +17,7 @@ function sampleListening() {
   if (sampleListen(listenTracker, { position: audio.currentTime, wall: performance.now(), playing: !audio.paused, seeking: audio.seeking, rate: audio.playbackRate, duration })) {
     const { userId, songId, playId } = listenTracker
     if (userId && userId === tokenUserId()) {
-      endpoints.qualifiedListen(songId, playId).then(() => {
-        if (userId === tokenUserId()) window.dispatchEvent(new CustomEvent(QUALIFIED_LISTEN_EVENT, { detail: userId }))
-      }).catch(() => undefined)
+      endpoints.qualifiedListen(songId, playId).catch(() => undefined)
     }
   }
 }
@@ -265,7 +263,9 @@ function loadAndPlay(song) {
   setMediaSessionPlaybackState(true)
   audio.src = streamUrl(song)
   playAudio()
-  endpoints.registerPlay(song.id).catch(() => undefined)
+  if (tokenUserId()) {
+    endpoints.registerPlay(song.id).catch(() => undefined)
+  }
 }
 
 export function playContext(songs, index) {

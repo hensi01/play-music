@@ -1,5 +1,6 @@
 const AUTH_HEADER = 'X-ND-Authorization'
 const PUSH_UNAVAILABLE_HEADER = 'X-Mi-Ritmo-Push-Unavailable'
+const GUEST_COUNTRY_KEY = 'pm_guest_country'
 export const TOKEN_KEY = 'pm_token'
 
 // UI events other modules dispatch on window. They live here so a typo cannot
@@ -74,10 +75,33 @@ async function errorMessage(res, fallback) {
   return fallback
 }
 
+export function getGuestCountry() {
+  if (typeof window === 'undefined') return 'br'
+  const slug = resolveCountrySlug(window.location?.pathname, window.location?.hash)
+  if (slug) return slug
+  try {
+    const saved = localStorage.getItem(GUEST_COUNTRY_KEY)
+    if (saved && COUNTRIES[saved]) return saved
+  } catch {
+    /* ignore storage failures */
+  }
+  return 'br'
+}
+
+export function setGuestCountry(code) {
+  if (!COUNTRIES[code]) return
+  try {
+    localStorage.setItem(GUEST_COUNTRY_KEY, code)
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
 async function apiFetch(path, options = {}) {
   const token = options.anonymous ? null : getToken()
   const headers = new Headers(options.headers)
   if (token) headers.set(AUTH_HEADER, `Bearer ${token}`)
+  else headers.set('X-Country', getGuestCountry())
   if (isChatGPTBrowser()) headers.set(PUSH_UNAVAILABLE_HEADER, '1')
 
   const { anonymous, ...fetchOptions } = options
@@ -87,19 +111,13 @@ async function apiFetch(path, options = {}) {
   if (refreshed && token === getToken()) setToken(refreshed)
 
   if (res.status === 401) {
-    if (!anonymous && token === getToken()) {
+    if (token && !anonymous && token === getToken()) {
       setToken(null)
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
     }
     throw new Error(await errorMessage(res, 'Não autenticado'))
   }
 
-  if (res.status === 428 && token) {
-    const userId = jwtClaims(token)?.uid
-    if (userId && userId === tokenUserId()) {
-      window.dispatchEvent(new CustomEvent(ACTIVATION_REQUIRED_EVENT, { detail: userId }))
-    }
-  }
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}`))
 
   if (res.status === 204) return undefined
@@ -186,10 +204,11 @@ export const endpoints = {
 
 export function artworkUrl(id, size = 300) {
   // <img> cannot send the Authorization header, so the JWT travels as a query
-  // parameter (?jwt=).
+  // parameter (?jwt=). Guests carry ?country= instead.
   const q = new URLSearchParams({ size: String(size) })
   const token = getToken()
   if (token) q.set('jwt', token)
+  else q.set('country', getGuestCountry())
   if (isChatGPTBrowser()) q.set('pushUnavailable', '1')
   return resolve(`/api/artwork/${id}?${q.toString()}`)
 }
@@ -200,6 +219,7 @@ export function streamUrl(song) {
   const q = new URLSearchParams()
   const token = getToken()
   if (token) q.set('jwt', token)
+  else q.set('country', getGuestCountry())
   if (isChatGPTBrowser()) q.set('pushUnavailable', '1')
   const qs = q.toString()
   return resolve(`/api/stream/${song.id}${qs ? `?${qs}` : ''}`)

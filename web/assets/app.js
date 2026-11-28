@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, QUALIFIED_LISTEN_EVENT, ACTIVATION_REQUIRED_EVENT, decodeBase64URL } from './api.js'
+import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, getGuestCountry, setGuestCountry, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, decodeBase64URL } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtDurationLong, pluralize } from './format.js'
 import * as player from './player.js'
@@ -86,8 +86,7 @@ function icon(name) {
 }
 
 let auth = { user: null, loading: true }
-let notificationGate = { userId: null, status: 'checking' }
-let notificationGateNeedsRedirect = false
+let notificationGate = { userId: null, status: 'optional' }
 let notificationGateSeq = 0
 
 let sessionEpoch = 0
@@ -106,14 +105,17 @@ function setAuth(patch) {
     searchQuery = ''
     player.clearSession()
   }
+  if (Object.hasOwn(patch, 'user') && patch.user) {
+    guestLoginOpen = false
+  }
   auth = { ...auth, ...patch }
-  if (previousId !== nextId) { notificationGateSeq++; notificationGateNeedsRedirect = false; notificationGate = { userId: nextId, status: 'checking' } }
+  if (previousId !== nextId) { notificationGateSeq++; notificationGate = { userId: nextId, status: 'optional' } }
   render()
   if (previousId !== nextId && nextId) {
     const epoch = sessionEpoch
-    if (!requiresActivation()) void loadPlaylists()
+    void loadPlaylists()
     void reconcilePushSubscription(nextId).finally(() => {
-      if (sessionEpoch === epoch) void verifyNotificationGate(nextId)
+      if (sessionEpoch === epoch) void refreshPushStatus(nextId)
     })
   }
 }
@@ -160,6 +162,7 @@ async function doLogin(mode, credential, password, country = 'br') {
 
 function doLogout() {
   draftPhone = ''
+  guestLoginOpen = false
   setToken(null)
   setAuth({ user: null })
   navigate('/')
@@ -313,9 +316,17 @@ document.addEventListener('keydown', (event) => {
   toggle?.focus()
 })
 
+function requireClientAccount(message, mode = 'client') {
+  if (auth.user) return false
+  if (message) showToast(message)
+  openLoginScreen(mode)
+  return true
+}
+
 function downloadButton(song) {
   return el('button', { class: 'download-button', 'aria-label': 'Baixar música', title: 'Baixar música', onclick: async (e) => {
     e.stopPropagation()
+    if (requireClientAccount('Entre com sua conta para baixar músicas.')) return
     const btn = e.currentTarget
     btn.disabled = true
     try {
@@ -338,6 +349,7 @@ async function copySongLink(songId) {
 }
 
 function openPlaylistPicker(song) {
+  if (requireClientAccount('Entre com sua conta para adicionar músicas a playlists.')) return
   const overlay = el(
     'div',
     { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) overlay.remove() } },
@@ -393,6 +405,7 @@ function openPlaylistPicker(song) {
 }
 
 async function toggleLike(songId, btn) {
+  if (requireClientAccount('Entre com sua conta para curtir músicas.')) return
   const wasLiked = btn.classList.contains('liked')
   btn.classList.toggle('liked', !wasLiked)
   const isCurrent = () => player.getPlayerState().current?.id === songId
@@ -484,6 +497,7 @@ function albumCard(album, from) {
 }
 
 async function toggleAlbumLike(album, button) {
+  if (requireClientAccount('Entre com sua conta para curtir álbuns.')) return
   const next = !album.liked
   button.disabled = true
   try {
@@ -551,13 +565,38 @@ function matchRoute(path) {
   return { fn: renderHome, params: {} }
 }
 
+function guestAuthNotice(container, feature) {
+  container.innerHTML = ''
+  const country = COUNTRIES[selectedCountry] || COUNTRIES.br
+  container.append(
+    el(
+      'div',
+      { class: 'page-padding' },
+      el('h1', { class: 'page-title' }, feature),
+      el(
+        'div',
+        { class: 'empty-state guest-auth-cta' },
+        el('p', {}, `${feature} fica disponível quando você entra com seu telefone (${country.name} ${country.dial}).`),
+        el('p', {}, 'Você já pode ouvir todas as músicas do catálogo sem criar conta.'),
+        el(
+          'div',
+          { class: 'guest-auth-actions' },
+          el('button', { class: 'btn-primary', type: 'button', onclick: () => openLoginScreen('client') }, 'Entrar'),
+          el('button', { class: 'btn-secondary', type: 'button', onclick: () => openLoginScreen('register') }, 'Criar conta'),
+          el('button', { class: 'btn-secondary', type: 'button', onclick: () => navigate('/') }, 'Explorar músicas'),
+        ),
+      ),
+    ),
+  )
+}
+
 async function renderHome(container) {
   container.innerHTML = ''
   container.append(el('div', { class: 'page-padding' }, el('h1', { class: 'page-title' }, greeting())))
   try {
     const [home, rec, albums, artists, allSongs] = await Promise.all([
       endpoints.home(),
-      endpoints.recommendations().catch(() => ({ songs: [], artists: [], tastes: [] })),
+      auth.user ? endpoints.recommendations().catch(() => ({ songs: [], artists: [], tastes: [] })) : Promise.resolve({ songs: [], artists: [], tastes: [] }),
       endpoints.albums().catch(() => []),
       endpoints.artists().catch(() => []),
       endpoints.songs().catch(() => []),
@@ -603,6 +642,7 @@ async function renderHome(container) {
 }
 
 async function renderRecommendations(container) {
+  if (!auth.user) return guestAuthNotice(container, 'Para você')
   container.innerHTML = ''
   container.append(spinner())
   try {
@@ -923,7 +963,13 @@ async function loadLibrary() {
   if (libLoading) return
   libLoading = true
   const epoch = sessionEpoch
-  const [s, p, c, a, ar] = await Promise.allSettled([endpoints.songs(), endpoints.playlists(), endpoints.categories(), endpoints.albums(), endpoints.artists()])
+  const [s, p, c, a, ar] = await Promise.allSettled([
+    endpoints.songs(),
+    auth.user ? endpoints.playlists() : Promise.resolve([]),
+    endpoints.categories(),
+    endpoints.albums(),
+    endpoints.artists(),
+  ])
   if (epoch !== sessionEpoch) return
   libData = {
     songs: s.status === 'fulfilled' ? s.value : [],
@@ -992,6 +1038,20 @@ async function renderLibrary(container) {
     for (const c of libData.categories) {
       wrap.append(categoryCard(c))
     }
+  } else if (!auth.user) {
+    wrap.append(
+      el(
+        'div',
+        { class: 'empty-state guest-auth-cta' },
+        el('p', {}, 'Entre com sua conta para criar e acessar suas playlists.'),
+        el(
+          'div',
+          { class: 'guest-auth-actions' },
+          el('button', { class: 'btn-primary', type: 'button', onclick: () => openLoginScreen('client') }, 'Entrar'),
+          el('button', { class: 'btn-secondary', type: 'button', onclick: () => openLoginScreen('register') }, 'Criar conta'),
+        ),
+      ),
+    )
   } else {
     if (libData.playlists.length === 0) {
       wrap.append(emptyState('Nenhuma playlist criada.'))
@@ -1174,6 +1234,7 @@ function playShuffle(songs) {
 }
 
 async function renderPlaylist(container, params) {
+  if (!auth.user) return guestAuthNotice(container, 'Playlists')
   container.innerHTML = ''
   container.append(spinner())
   try {
@@ -1247,6 +1308,7 @@ async function removePlaylistTrack(id, entryId) {
 }
 
 async function renderLiked(container) {
+  if (!auth.user) return guestAuthNotice(container, 'Curtidas')
   container.innerHTML = ''
   container.append(spinner())
   try {
@@ -1293,6 +1355,7 @@ async function renderLiked(container) {
 }
 
 async function renderHistory(container) {
+  if (!auth.user) return guestAuthNotice(container, 'Histórico')
   container.innerHTML = ''
   container.append(spinner())
   try {
@@ -1315,6 +1378,7 @@ async function renderHistory(container) {
 }
 
 async function renderDownloads(container) {
+  if (!auth.user) return guestAuthNotice(container, 'Downloads')
   container.innerHTML = ''
   container.append(spinner())
   try {
@@ -1463,134 +1527,57 @@ async function reconcilePushSubscription(userId) {
   })
 }
 
-function requiresActivation() {
-  return auth.user?.activationRequired === true && !auth.user.isAdmin && !isChatGPTBrowser()
-}
-
-function needsInstallation() {
-  return requiresActivation() && !window.__pmPlatform.isInstalled()
-}
-
-function stopForActivation() {
-  if (notificationGateNeedsRedirect) return
-  notificationGateNeedsRedirect = true
-  player.clearSession()
-}
-
-function requireActivation(userId) {
-  if (auth.user?.id !== userId || tokenUserId() !== userId || auth.user.activationRequired === true) return
-  auth.user = { ...auth.user, activationRequired: true }
-  void verifyNotificationGate(userId)
-}
-
-async function refreshActivationRequirement(userId) {
-  if (auth.user?.id !== userId || tokenUserId() !== userId || auth.user.isAdmin || isChatGPTBrowser() || requiresActivation()) return
-  const epoch = sessionEpoch
-  try {
-    const user = await endpoints.me()
-    if (epoch === sessionEpoch && user.id === userId && user.activationRequired === true) requireActivation(userId)
-  } catch { /* A later listen, foreground check or 428 can refresh the requirement. */ }
-}
-
-async function verifyNotificationGate(userId) {
+async function refreshPushStatus(userId) {
   if (auth.user?.id !== userId) return
   const seq = ++notificationGateSeq
-  if (needsInstallation()) {
-    stopForActivation()
-    render()
-    return
-  }
-  if (isChatGPTBrowser()) {
-    notificationGate = { userId, status: 'unsupported' }
-    notificationGateNeedsRedirect = false
-    if (seq === notificationGateSeq && auth.user?.id === userId) render()
-    return
-  }
-  const wasAllowed = notificationGate.status === 'allowed'
-  if (!wasAllowed && requiresActivation()) {
-    notificationGate = { userId, status: 'checking' }
-    render()
-  }
   let allowed = false
   try {
     ensurePushAccount(userId)
-    if (!supportsPushNotifications() || Notification.permission !== 'granted') throw new Error('Permissão necessária')
-    const state = readPushState(userId)
-    if (!state.enabled || !state.endpoint || state.pendingEndpoint) throw new Error('Inscrição necessária')
-    const registration = await pushServiceWorker()
-    const subscription = await registration.pushManager.getSubscription()
-    ensurePushAccount(userId)
-    if (!subscription || subscription.endpoint !== state.endpoint) throw new Error('Inscrição alterada')
-    const result = await pushRequest('/api/push/status', 'POST', { endpoint: subscription.endpoint })
-    ensurePushAccount(userId)
-    allowed = result.active === true && Notification.permission === 'granted' && readPushState(userId).enabled === true
-  } catch { /* Stay on the activation screen until verification succeeds. */ }
+    if (supportsPushNotifications() && Notification.permission === 'granted') {
+      const state = readPushState(userId)
+      if (state.enabled && state.endpoint && !state.pendingEndpoint) {
+        const registration = await pushServiceWorker()
+        const subscription = await registration.pushManager.getSubscription()
+        ensurePushAccount(userId)
+        if (subscription && subscription.endpoint === state.endpoint) {
+          const result = await pushRequest('/api/push/status', 'POST', { endpoint: subscription.endpoint })
+          ensurePushAccount(userId)
+          allowed = result.active === true && Notification.permission === 'granted' && readPushState(userId).enabled === true
+        }
+      }
+    }
+  } catch { /* Push notifications are optional. */ }
   if (seq !== notificationGateSeq || auth.user?.id !== userId) return
-  notificationGate = { userId, status: allowed ? 'allowed' : 'required' }
-  if (requiresActivation() && (!allowed || needsInstallation())) stopForActivation()
-  if (allowed && notificationGateNeedsRedirect && !needsInstallation()) {
-    notificationGateNeedsRedirect = false
-    if (window.location.hash !== '#/') navigate('/')
-  }
-  render()
-  if (allowed && !wasAllowed && requiresActivation() && !needsInstallation()) void loadPlaylists()
+  const nextStatus = allowed ? 'allowed' : 'optional'
+  const changed = notificationGate.status !== nextStatus
+  notificationGate = { userId, status: nextStatus }
+  if (changed && parseHash().path === '/settings') render()
 }
 function installButton() {
   if (window.__pmPlatform.isInstalled()) return null
   return el('button', { class: 'install-app-btn', type: 'button', onclick: () => window.__pmPlatform.install?.() }, 'Instalar aplicativo')
 }
-function renderNotificationGate() {
-  window.__pmPlatform.dismissInstall?.()
-  root.innerHTML = ''
-  const install = needsInstallation()
-  const checking = notificationGate.status === 'checking'
-  const installStatus = el('p', { class: 'notification-gate-status', role: 'status' })
-  const installAction = el('button', { class: 'btn-accent', type: 'button', onclick: () => {
-    window.__pmPlatform.install?.((label) => {
-      installStatus.textContent = `${label}. Se precisar, abra o Mi Ritmo em um navegador compatível com a instalação de aplicativos.`
-    })
-  } }, 'Instalar aplicativo')
-  const installInstructions = window.__pmPlatform.isIOS()
-    ? 'No Safari, toque em Compartilhar e em Adicionar à Tela de Início. Depois, abra o Mi Ritmo pela tela de início.'
-    : 'Instale pelo botão ou pelo menu do navegador. Depois, abra o Mi Ritmo pelo ícone do aplicativo.'
-  const bell = el('span', { class: 'promo-icon', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>' })
-  root.append(el('main', { class: 'notification-gate' },
-    el('div', { class: 'notification-gate-brand' }, icon('music'), el('strong', {}, 'Mi Ritmo')),
-    el('section', { class: 'notification-gate-content', 'aria-labelledby': 'notification-gate-title' },
-      bell,
-      el('h1', { id: 'notification-gate-title' }, install ? 'Instale o Mi Ritmo' : checking ? 'Verificando notificações' : 'Ative as notificações'),
-      el('p', { class: 'promo-description' }, install ? installInstructions : checking ? 'Estamos preparando seu acesso.' : 'Permita as notificações para continuar e receber avisos e novidades do Mi Ritmo.'),
-      install ? el('div', {}, installAction, installStatus) : checking ? spinner('Só um instante…') : notificationSettingsCard(true))))
-}
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !auth.user) return
-  void refreshActivationRequirement(auth.user.id)
-  void verifyNotificationGate(auth.user.id)
-})
-window.addEventListener(QUALIFIED_LISTEN_EVENT, (event) => { void refreshActivationRequirement(event.detail) })
-window.addEventListener(ACTIVATION_REQUIRED_EVENT, (event) => {
-  if (event.detail !== auth.user?.id) return
-  if (requiresActivation() && notificationGate.status === 'allowed') void verifyNotificationGate(event.detail)
-  else requireActivation(event.detail)
+  void refreshPushStatus(auth.user.id)
 })
 window.addEventListener('appinstalled', () => render())
 window.matchMedia('(display-mode: standalone)').addEventListener?.('change', () => {
-  if (auth.user) void verifyNotificationGate(auth.user.id)
+  if (auth.user) void refreshPushStatus(auth.user.id)
 })
 
-function notificationSettingsCard(required = false) {
+function notificationSettingsCard() {
   const userId = auth.user?.id
   const pushState = readPushState(userId)
-  const active = !required && notificationGate.userId === userId && notificationGate.status === 'allowed' && supportsPushNotifications() && Notification.permission === 'granted' && pushState.enabled === true && !!pushState.endpoint && !pushState.pendingEndpoint
-  const status = el('p', { class: required ? 'notification-gate-status' : 'settings-text', role: 'status', 'aria-live': 'polite' }, required ? '' : active ? 'As notificações já estão ativadas neste dispositivo.' : 'Ative para receber avisos e promoções neste dispositivo.')
+  const active = notificationGate.userId === userId && notificationGate.status === 'allowed' && supportsPushNotifications() && Notification.permission === 'granted' && pushState.enabled === true && !!pushState.endpoint && !pushState.pendingEndpoint
+  const status = el('p', { class: 'settings-text', role: 'status', 'aria-live': 'polite' }, active ? 'As notificações opcionais estão ativadas neste dispositivo.' : 'Opcional: ative para receber avisos e novidades neste dispositivo.')
   const enable = el('button', { class: 'btn-accent', type: 'button' }, 'Ativar notificações')
   const disable = el('button', { class: 'btn-secondary', type: 'button' }, 'Desativar notificações')
-  if (isChatGPTBrowser()) {
-    status.textContent = 'As notificações não são exigidas no modo ChatGPT.'
-    enable.disabled = true; disable.disabled = true
-  } else if (!supportsPushNotifications()) {
-    status.textContent = window.__pmPlatform.isIOS() ? 'No iPhone ou iPad, abra no Safari, toque em Compartilhar e em Adicionar à Tela de Início. Depois, abra o aplicativo instalado.' : 'As notificações não estão disponíveis neste navegador. Abra o aplicativo em um navegador compatível.'
+  if (!supportsPushNotifications() || isChatGPTBrowser()) {
+    status.textContent = window.__pmPlatform.isIOS()
+      ? 'Opcional: no iPhone ou iPad, adicione o app à Tela de Início pelo Safari para ativar notificações.'
+      : 'As notificações opcionais não estão disponíveis neste navegador.'
     enable.disabled = true; disable.disabled = true
   }
   let config = null
@@ -1653,7 +1640,7 @@ function notificationSettingsCard(required = false) {
         if (next.enabled) writePushState(userId, { enabled: true, endpoint: sub.endpoint })
       })
       status.textContent = readPushState(userId).enabled ? 'Notificações ativadas neste dispositivo.' : 'Cancelamento em andamento.'
-      void verifyNotificationGate(userId)
+      void refreshPushStatus(userId)
     } catch (err) {
       if (pushServiceRegistrationFailed) {
         await queuePushOperation(async () => {
@@ -1673,7 +1660,7 @@ function notificationSettingsCard(required = false) {
       ensurePushAccount(userId)
       // Record opt-out synchronously, before waiting for any earlier network call.
       writePushState(userId, { ...readPushState(userId), enabled: false, intent: '' })
-      void verifyNotificationGate(userId)
+      void refreshPushStatus(userId)
       await queuePushOperation(async () => {
         ensurePushAccount(userId)
         const state = readPushState(userId)
@@ -1687,11 +1674,11 @@ function notificationSettingsCard(required = false) {
       status.textContent = 'Notificações desativadas neste dispositivo.'
     } catch (err) { status.textContent = err.message || 'Não foi possível desativar notificações. Tente novamente.' }
   })
-  if (required) return el('div', { class: 'notification-gate-action' }, enable, status)
   return el('section', { class: 'settings-card' }, el('h2', {}, 'Notificações'), status, el('div', { class: 'settings-actions' }, active ? null : enable, disable))
 }
 
 async function renderSettings(container) {
+  if (!auth.user) return guestAuthNotice(container, 'Minha Conta')
   container.innerHTML = ''
   container.append(spinner())
   let settings = null
@@ -1806,17 +1793,30 @@ async function createPlaylist() {
 }
 
 let loginMode = 'client' // client, register
-let selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || 'br'
+let guestLoginOpen = false
+let selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
+setGuestCountry(selectedCountry)
 let draftPhone = ''
+
+function openLoginScreen(mode = 'client') {
+  if (player.getPlayerState().fullScreen) {
+    player.setFullScreen(false)
+  }
+  loginMode = mode === 'register' ? 'register' : 'client'
+  guestLoginOpen = true
+  menuOpen = false
+  render()
+}
 
 const LOGIN_COPY = {
   pt: {
-    loginSubtitle: 'Entre com seu telefone para ouvir',
+    loginSubtitle: 'Entre com seu telefone para curtidas e playlists',
     registerSubtitle: 'Crie sua conta gratuita',
     submitLogin: 'Entrar',
     submitRegister: 'Criar conta',
     switchToRegister: 'Criar conta',
     switchToLogin: 'Já tenho conta · Entrar',
+    backToPlayer: '← Ouvir músicas sem conta',
     emptyPhone: 'Informe seu telefone.',
     invalidPhone: (c) => `Formato esperado (${c.name}): ${c.dial} ${c.placeholder}`,
     formatHint: (c) => `Formato ${c.name} (${c.dial}): ${c.placeholder}`,
@@ -1825,12 +1825,13 @@ const LOGIN_COPY = {
     countryLabel: 'País de acesso',
   },
   es: {
-    loginSubtitle: 'Ingresa con tu teléfono para escuchar',
+    loginSubtitle: 'Ingresa con tu teléfono para tus me gusta y playlists',
     registerSubtitle: 'Crea tu cuenta gratuita',
     submitLogin: 'Entrar',
     submitRegister: 'Crear cuenta',
     switchToRegister: 'Crear cuenta',
     switchToLogin: 'Ya tengo cuenta · Entrar',
+    backToPlayer: '← Escuchar música sin cuenta',
     emptyPhone: 'Ingresa tu número de teléfono.',
     invalidPhone: (c) => `Formato esperado (${c.name}): ${c.dial} ${c.placeholder}`,
     formatHint: (c) => `Formato ${c.name} (${c.dial}): ${c.placeholder}`,
@@ -1841,11 +1842,20 @@ const LOGIN_COPY = {
 }
 
 function selectCountrySlug(code, rawPhoneOverride = null) {
-  selectedCountry = COUNTRIES[code] ? code : 'br'
+  const nextCode = COUNTRIES[code] ? code : 'br'
+  const changed = selectedCountry !== nextCode
+  selectedCountry = nextCode
+  setGuestCountry(selectedCountry)
   if (rawPhoneOverride !== null) {
     draftPhone = phoneMask(rawPhoneOverride, selectedCountry)
   } else if (draftPhone) {
     draftPhone = phoneMask(draftPhone, selectedCountry)
+  }
+  if (!auth.user && changed) {
+    libData = null
+    libLoading = false
+    searchResults = null
+    player.clearSession()
   }
   const targetPath = `/${selectedCountry}`
   if (window.location.pathname !== targetPath) {
@@ -1856,7 +1866,10 @@ function selectCountrySlug(code, rawPhoneOverride = null) {
 
 function renderLogin(container) {
   const slugCountry = resolveCountrySlug(window.location.pathname, window.location.hash)
-  if (slugCountry) selectedCountry = slugCountry
+  if (slugCountry) {
+    selectedCountry = slugCountry
+    setGuestCountry(selectedCountry)
+  }
   const country = COUNTRIES[selectedCountry] || COUNTRIES.br
   const copy = LOGIN_COPY[country.lang] || LOGIN_COPY.pt
 
@@ -1951,6 +1964,21 @@ function renderLogin(container) {
     switchBtn,
   )
 
+  const guestBackBtn = el(
+    'button',
+    {
+      class: 'login-guest-link',
+      type: 'button',
+      onclick: () => {
+        guestLoginOpen = false
+        const { path } = parseHash()
+        if (path === '/login' || path === '/register') navigate('/')
+        else render()
+      },
+    },
+    copy.backToPlayer,
+  )
+
   container.innerHTML = ''
   container.append(
     el(
@@ -1967,6 +1995,7 @@ function renderLogin(container) {
           el('p', {}, loginMode === 'register' ? copy.registerSubtitle : copy.loginSubtitle),
         ),
         form,
+        guestBackBtn,
       ),
     ),
   )
@@ -2061,31 +2090,66 @@ function sidebarContent(onNavigate) {
     el(
       'div',
       { class: 'sidebar-playlists' },
-      (playlistsCache ?? []).length === 0
-        ? el('p', { class: 'playlists-empty' }, 'Nenhuma playlist ainda')
-        : playlistsCache.map((pl) =>
-            el(
-              'button',
-              { class: `playlist-link ${path === `/playlist/${pl.id}` ? 'active' : ''}`, onclick: () => { onNavigate?.(); navigate(`/playlist/${pl.id}`) } },
-              pl.name,
+      !auth.user
+        ? el('p', { class: 'playlists-empty' }, 'Entre para criar playlists')
+        : (playlistsCache ?? []).length === 0
+          ? el('p', { class: 'playlists-empty' }, 'Nenhuma playlist ainda')
+          : playlistsCache.map((pl) =>
+              el(
+                'button',
+                { class: `playlist-link ${path === `/playlist/${pl.id}` ? 'active' : ''}`, onclick: () => { onNavigate?.(); navigate(`/playlist/${pl.id}`) } },
+                pl.name,
+              ),
             ),
-          ),
     ),
     el(
       'div',
       { class: 'sidebar-footer' },
-      el(
-        'div',
-        { class: 'sidebar-user' },
-        el('div', { class: 'sidebar-user-info' },
-          el('p', { class: 'sidebar-user-name' }, auth.user?.name ?? auth.user?.username ?? ''),
-          el('p', { class: 'sidebar-user-handle' }, auth.user?.username ? `@${auth.user.username}` : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone) : '')),
-        ),
-        el('div', { style: 'display:flex;gap:4px' },
-          el('button', { class: 'icon-btn', 'aria-label': 'Configurações', onclick: () => { onNavigate?.(); navigate('/settings') } }, icon('settings')),
-          el('button', { class: 'icon-btn', 'aria-label': 'Sair', onclick: () => { onNavigate?.(); doLogout() } }, icon('logout')),
-        ),
-      ),
+      auth.user
+        ? el(
+            'div',
+            { class: 'sidebar-user' },
+            el('div', { class: 'sidebar-user-info' },
+              el('p', { class: 'sidebar-user-name' }, auth.user?.name ?? auth.user?.username ?? ''),
+              el('p', { class: 'sidebar-user-handle' }, auth.user?.username ? `@${auth.user.username}` : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone) : '')),
+            ),
+            el('div', { style: 'display:flex;gap:4px' },
+              el('button', { class: 'icon-btn', 'aria-label': 'Configurações', onclick: () => { onNavigate?.(); navigate('/settings') } }, icon('settings')),
+              el('button', { class: 'icon-btn', 'aria-label': 'Sair', onclick: () => { onNavigate?.(); doLogout() } }, icon('logout')),
+            ),
+          )
+        : el(
+            'div',
+            { class: 'sidebar-guest' },
+            el(
+              'div',
+              { class: 'sidebar-guest-country', role: 'group', 'aria-label': 'Catálogo por país' },
+              el('span', { class: 'sidebar-guest-label' }, 'Catálogo'),
+              el(
+                'div',
+                { class: 'guest-country-pills' },
+                ...Object.values(COUNTRIES).map((c) =>
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      class: `guest-country-pill ${c.code === selectedCountry ? 'active' : ''}`,
+                      'aria-pressed': String(c.code === selectedCountry),
+                      title: `${c.name} (/${c.slug})`,
+                      onclick: () => { onNavigate?.(); selectCountrySlug(c.code) },
+                    },
+                    c.code.toUpperCase(),
+                  ),
+                ),
+              ),
+            ),
+            el(
+              'div',
+              { class: 'sidebar-guest-actions' },
+              el('button', { class: 'btn-primary', type: 'button', onclick: () => { onNavigate?.(); openLoginScreen('client') } }, 'Entrar'),
+              el('button', { class: 'btn-secondary', type: 'button', onclick: () => { onNavigate?.(); openLoginScreen('register') } }, 'Criar conta'),
+            ),
+          ),
     ),
   )
 }
@@ -2257,6 +2321,7 @@ document.addEventListener('pointerup', endSeekDrag)
 document.addEventListener('pointercancel', endSeekDrag)
 
 async function toggleLikeCurrent() {
+  if (requireClientAccount('Entre com sua conta para curtir músicas.')) return
   const state = player.getPlayerState()
   if (!state.current) return
   const wasLiked = state.current.liked
@@ -2425,13 +2490,18 @@ function render() {
     return
   }
 
-  if (!auth.user) {
+  const currentRoute = parseHash().path
+  if (!auth.user && (guestLoginOpen || currentRoute === '/login' || currentRoute === '/register')) {
+    if (!guestLoginOpen) {
+      loginMode = currentRoute === '/register' ? 'register' : 'client'
+      guestLoginOpen = true
+    }
     renderLogin(root)
     return
   }
 
-  if (requiresActivation() && (needsInstallation() || notificationGate.userId !== auth.user.id || notificationGate.status !== 'allowed')) {
-    renderNotificationGate()
+  if (auth.user && (currentRoute === '/login' || currentRoute === '/register')) {
+    navigate('/')
     return
   }
 
@@ -2459,8 +2529,10 @@ function render() {
           { class: 'mobile-topbar' },
           el('button', { class: 'icon-btn topbar-menu', 'aria-label': 'Abrir menu', onclick: () => { menuOpen = true; render() } }, icon('menu')),
           el('span', {}, icon('music'), 'Mi Ritmo'),
-          installButton(),
-          notificationInbox(),
+          auth.user ? installButton() : null,
+          auth.user
+            ? notificationInbox()
+            : el('button', { class: 'mobile-login-btn', type: 'button', onclick: () => openLoginScreen('client') }, 'Entrar'),
         ),
         pageEl,
       ),
@@ -2668,7 +2740,16 @@ document.addEventListener('keydown', (e) => {
 })
 
 window.addEventListener('popstate', () => {
-  selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || 'br'
+  const nextCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
+  const changed = selectedCountry !== nextCountry
+  selectedCountry = nextCountry
+  setGuestCountry(selectedCountry)
+  if (!auth.user && changed) {
+    libData = null
+    libLoading = false
+    searchResults = null
+    player.clearSession()
+  }
   render()
 })
 window.addEventListener('hashchange', render)

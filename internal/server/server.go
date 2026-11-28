@@ -50,6 +50,7 @@ type route struct {
 
 func (s *Server) routes() []route {
 	requireAuth := s.requireAuth
+	optionalAuth := s.optionalAuth
 	requireAdmin := s.requireAdmin
 	return []route{
 		// Auth (public).
@@ -69,28 +70,28 @@ func (s *Server) routes() []route {
 
 		// Account.
 		{"GET /api/me", requireAuth(s.handleMe)},
-		{"GET /api/settings", requireAuth(s.handleSettings)},
+		{"GET /api/settings", optionalAuth(s.handleSettings)},
 		{"GET /api/recommendations", requireAuth(s.handleRecommendations)},
 		{"POST /api/me/listens", requireAuth(s.handleQualifiedListen)},
 		{"GET /api/queue", requireAuth(s.handleGetQueue)},
 		{"PUT /api/queue", requireAuth(s.handleSaveQueue)},
 
 		// Ads.
-		{"GET /api/ads", requireAuth(s.handleAds)},
+		{"GET /api/ads", optionalAuth(s.handleAds)},
 		{"GET /api/admin/ads", requireAdmin(s.handleAdminAds)},
 		{"PUT /api/admin/ads", requireAdmin(s.handleSaveAds)},
 
-		// Catalogue.
-		{"GET /api/home", requireAuth(s.handleHome)},
-		{"GET /api/search", requireAuth(s.handleSearch)},
-		{"GET /api/categories", requireAuth(s.handleCategories)},
-		{"GET /api/categories/{id}", requireAuth(s.handleCategory)},
-		{"GET /api/albums", requireAuth(s.handleAlbums)},
-		{"GET /api/albums/{id}", requireAuth(s.handleAlbum)},
-		{"GET /api/artists", requireAuth(s.handleArtists)},
-		{"GET /api/artists/{id}", requireAuth(s.handleArtist)},
-		{"GET /api/songs", requireAuth(s.handleSongs)},
-		{"GET /api/songs/{id}", requireAuth(s.handleSong)},
+		// Catalogue (public for guest listening, scoped by user or ?country=).
+		{"GET /api/home", optionalAuth(s.handleHome)},
+		{"GET /api/search", optionalAuth(s.handleSearch)},
+		{"GET /api/categories", optionalAuth(s.handleCategories)},
+		{"GET /api/categories/{id}", optionalAuth(s.handleCategory)},
+		{"GET /api/albums", optionalAuth(s.handleAlbums)},
+		{"GET /api/albums/{id}", optionalAuth(s.handleAlbum)},
+		{"GET /api/artists", optionalAuth(s.handleArtists)},
+		{"GET /api/artists/{id}", optionalAuth(s.handleArtist)},
+		{"GET /api/songs", optionalAuth(s.handleSongs)},
+		{"GET /api/songs/{id}", optionalAuth(s.handleSong)},
 
 		// Playlists (owner-scoped).
 		{"GET /api/playlists", requireAuth(s.handlePlaylists)},
@@ -114,9 +115,9 @@ func (s *Server) routes() []route {
 		{"GET /api/me/downloads", requireAuth(s.handleDownloads)},
 		{"POST /api/songs/{id}/download", requireAuth(s.handleDownload)},
 
-		// Media.
-		{"GET /api/artwork/{id}", requireAuth(s.handleArtwork)},
-		{"GET /api/stream/{id}", requireAuth(s.handleStream)},
+		// Media (public for guest playback, scoped by user or ?country=).
+		{"GET /api/artwork/{id}", optionalAuth(s.handleArtwork)},
+		{"GET /api/stream/{id}", optionalAuth(s.handleStream)},
 
 		// API keys.
 		{"GET /api/admin/api-keys", requireAdmin(s.handleListAPIKeys)},
@@ -188,15 +189,56 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, adminOnly 
 	return claims, true
 }
 
+// optionalAuth allows anonymous guest requests (filtered by optional ?country=
+// or X-Country) while enriching requests that carry a valid JWT.
+func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if token := s.auth.TokenFromRequest(r); token != "" {
+			if claims, err := s.auth.Parse(token); err == nil {
+				if s.auth.NeedsRefresh(claims) {
+					if fresh, rerr := s.auth.Sign(modelUserFromClaims(claims)); rerr == nil {
+						w.Header().Set(auth.HeaderName, fresh)
+					}
+				}
+				ctx = context.WithValue(ctx, ctxUserID, claims.UserID)
+				if !claims.IsAdmin {
+					if country := phone.CountryOf(claims.Phone); country != "" {
+						ctx = store.WithCountry(ctx, country)
+					}
+				}
+				next(w, r.WithContext(ctx))
+				return
+			}
+		}
+		if country := guestCountryFromRequest(r); country != "" {
+			ctx = store.WithCountry(ctx, country)
+		}
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func guestCountryFromRequest(r *http.Request) string {
+	raw := strings.TrimSpace(r.URL.Query().Get("country"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("X-Country"))
+	}
+	if raw == "" {
+		return ""
+	}
+	normalized, err := phone.NormalizeSongCountry(raw)
+	if err != nil || normalized == "all" {
+		return ""
+	}
+	return normalized
+}
+
 // requireAuth validates the JWT (header or ?jwt=), stores the user in the
 // context and refreshes the token when past half its lifetime.
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := s.authenticate(w, r, false)
 		if !ok {
-			return
-		}
-		if !claims.IsAdmin && !s.pushAccessAllowed(w, r, claims.UserID) {
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
@@ -237,7 +279,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", strings.Join([]string{
-			"Content-Type", auth.HeaderName, "Authorization", apiKeyHeader, pushUnavailableHeader,
+			"Content-Type", auth.HeaderName, "Authorization", apiKeyHeader, pushUnavailableHeader, "X-Country",
 		}, ", "))
 		w.Header().Set("Access-Control-Expose-Headers", auth.HeaderName)
 		if r.Method == http.MethodOptions {

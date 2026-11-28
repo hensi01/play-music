@@ -3567,3 +3567,122 @@ button:focus-visible {
 @media (max-width: 400px) { .mobile-topbar { gap: 4px; } .mobile-topbar > span { font-size: 12px; gap: 4px; } }
 
 @media (max-width: 400px) { .mobile-topbar .install-app-btn { font-size: 11px; padding: 7px 6px; } .notification-bell { width: 44px; } }
+
+/* Guest browsing & optional login controls */
+.sidebar-guest {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sidebar-guest-country {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-guest-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.guest-country-pills {
+  display: flex;
+  gap: 4px;
+}
+
+.guest-country-pill {
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--subtext);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guest-country-pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.guest-country-pill.active {
+  background: var(--accent-fill, var(--accent));
+  color: var(--on-accent, #000);
+  border-color: transparent;
+}
+
+.sidebar-guest-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.sidebar-guest-actions > button {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.mobile-login-btn {
+  margin-left: auto;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mobile-login-btn:hover,
+.mobile-login-btn:focus-visible {
+  background: var(--accent-fill, var(--accent));
+  color: var(--on-accent, #000);
+}
+
+.login-guest-link {
+  display: block;
+  width: 100%;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.login-guest-link:hover,
+.login-guest-link:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.guest-auth-cta {
+  max-width: 520px;
+  margin: 24px auto;
+  padding: 28px 20px;
+  border: 1px solid var(--border-soft);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.guest-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+

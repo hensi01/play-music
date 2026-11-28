@@ -44,12 +44,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	activationRequired, err := s.store.ActivationRequired(r.Context(), u.ID)
-	if err != nil {
-		handleStoreError(w, err)
-		return
-	}
-	writeLoginResponse(w, u, false, token, activationRequired)
+	writeLoginResponse(w, u, false, token, false)
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {

@@ -68,9 +68,10 @@ func TestAPIKeyLifecyclePostgres(t *testing.T) {
 	clientRequest := httptest.NewRequest("GET", "/api/songs", nil)
 	clientRequest.Header.Set(auth.HeaderName, "Bearer "+clientToken)
 	clientResponse := httptest.NewRecorder()
-	s.requireAuth(func(http.ResponseWriter, *http.Request) { t.Error("cliente sem notificações passou") })(clientResponse, clientRequest)
-	if clientResponse.Code != http.StatusPreconditionRequired {
-		t.Fatalf("cliente sem notificações: %d", clientResponse.Code)
+	clientAllowed := false
+	s.requireAuth(func(w http.ResponseWriter, _ *http.Request) { clientAllowed = true; w.WriteHeader(http.StatusNoContent) })(clientResponse, clientRequest)
+	if clientResponse.Code != http.StatusNoContent || !clientAllowed {
+		t.Fatalf("cliente sem notificações bloqueado: %d", clientResponse.Code)
 	}
 	r := httptest.NewRequest("POST", "/api/admin/api-keys", strings.NewReader(`{"name":"test"}`))
 	r = r.WithContext(context.WithValue(r.Context(), ctxUserID, id))

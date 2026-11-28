@@ -182,26 +182,9 @@ func pushGateExempt(pattern string) bool {
 	return path == "/api/me" || strings.HasPrefix(path, "/api/push/")
 }
 
-func (s *Server) pushAccessAllowed(w http.ResponseWriter, r *http.Request, userID string) bool {
-	if pushGateExempt(r.Pattern) {
-		return true
-	}
-	// The ChatGPT link mode bypasses the push prerequisite; authentication is
-	// still enforced by the surrounding middleware.
-	if r.Header.Get(pushUnavailableHeader) == "1" ||
-		(r.URL.Query().Get("pushUnavailable") == "1" &&
-			(strings.HasPrefix(r.URL.Path, "/api/stream/") || strings.HasPrefix(r.URL.Path, "/api/artwork/"))) {
-		return true
-	}
-	allowed, err := s.store.PushAccessAllowed(r.Context(), userID)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "Não foi possível verificar notificações")
-		return false
-	}
-	if !allowed {
-		writeError(w, http.StatusPreconditionRequired, "Ative as notificações para usar o aplicativo")
-		return false
-	}
+// pushAccessAllowed always allows access because PWA installation and Web Push
+// notifications are optional for users.
+func (s *Server) pushAccessAllowed(_ http.ResponseWriter, _ *http.Request, _ string) bool {
 	return true
 }
 

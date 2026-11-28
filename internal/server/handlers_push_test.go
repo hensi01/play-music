@@ -71,6 +71,16 @@ func TestPushEnrollmentRoutesRemainAvailableBeforeActivation(t *testing.T) {
 	}
 }
 
+func TestPushNotificationsAreOptional(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req.Pattern = "GET /api/settings"
+	w := httptest.NewRecorder()
+	if !s.pushAccessAllowed(w, req, "user-without-push") || w.Code != http.StatusOK {
+		t.Fatalf("user without push subscription was blocked: status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestChatGPTModeCanUsePlayerWithoutSubscription(t *testing.T) {
 	s := &Server{}
 	cases := []struct {

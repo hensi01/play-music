@@ -62,9 +62,11 @@
       '<span class="promo-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M12 6v9m-3-3 3 3 3-3M10 19h4"/></svg></span>' +
       '<p class="promo-eyebrow">TENHA O MI RITMO SEMPRE COM VOCÊ</p>' +
       '<h1>Instale o Mi Ritmo</h1>' +
-      '<p class="promo-description">Instale o aplicativo para acessar suas músicas diretamente pela tela inicial.</p>' +
-      '<button type="button" class="pwa-btn primary" data-act="install">Instalar aplicativo</button>'
+      '<p class="promo-description">Instale o aplicativo opcionalmente para acessar suas músicas diretamente pela tela inicial.</p>' +
+      '<button type="button" class="pwa-btn primary" data-act="install">Instalar aplicativo</button>' +
+      '<button type="button" class="pwa-btn" data-act="dismiss" style="margin-top:10px">Agora não</button>'
 
+    card.querySelector('[data-act="dismiss"]').addEventListener('click', closeOverlay)
     card.querySelector('[data-act="install"]').addEventListener('click', async (event) => {
       const button = event.currentTarget
       const prompt = deferredPrompt

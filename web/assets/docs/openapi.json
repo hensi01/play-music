@@ -3339,6 +3339,75 @@
         "description": "Capa."
       }
     },
+    "/api/admin/songs/{id}/country": {
+      "put": {
+        "summary": "País da música",
+        "tags": [
+          "Administração"
+        ],
+        "responses": {
+          "400": {
+            "description": "Dados inválidos"
+          },
+          "401": {
+            "description": "Autenticação inválida"
+          },
+          "403": {
+            "description": "Sem permissão"
+          },
+          "404": {
+            "description": "Música não encontrada"
+          },
+          "204": {
+            "description": "Concluído sem conteúdo"
+          }
+        },
+        "security": [
+          {
+            "AdminJWT": []
+          },
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "country"
+                ],
+                "properties": {
+                  "country": {
+                    "type": "string",
+                    "enum": [
+                      "all",
+                      "br",
+                      "mx",
+                      "co"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "put_api_admin_songs_id_country",
+        "description": "Define o país de disponibilidade da música (all, br, mx ou co)."
+      }
+    },
     "/api/admin/songs/{id}/photo": {
       "post": {
         "summary": "Capa",

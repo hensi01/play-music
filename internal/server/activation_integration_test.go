@@ -116,11 +116,11 @@ func TestActivationAfterTenDifferentSongsPostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT cardinality(activation_song_ids) FROM users WHERE id=$1", client).Scan(&count); err != nil || count != 10 {
 		t.Fatalf("distinct songs count=%d err=%v", count, err)
 	}
-	assertRequired(call("GET", "/api/me", token, "", false), true)
-	assertRequired(call("POST", "/auth/login", "", fmt.Sprintf(`{"phone":%q}`, phone), false), true)
+	assertRequired(call("GET", "/api/me", token, "", false), false)
+	assertRequired(call("POST", "/auth/login", "", fmt.Sprintf(`{"phone":%q}`, phone), false), false)
 	assertRequired(call("GET", "/api/me", tokenFor(other), "", false), false)
-	if rec := call("GET", "/api/settings", token, "", false); rec.Code != http.StatusPreconditionRequired {
-		t.Fatalf("account with ten songs: %d %s", rec.Code, rec.Body.String())
+	if rec := call("GET", "/api/settings", token, "", false); rec.Code != http.StatusOK {
+		t.Fatalf("account with ten songs should remain unblocked: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := call("GET", "/api/settings", token, "", true); rec.Code != http.StatusOK {
 		t.Fatalf("ChatGPT mode: %d %s", rec.Code, rec.Body.String())
@@ -128,7 +128,7 @@ func TestActivationAfterTenDifferentSongsPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, "DELETE FROM songs WHERE id = ANY($1)", songs); err != nil {
 		t.Fatal(err)
 	}
-	assertRequired(call("GET", "/api/me", token, "", false), true)
+	assertRequired(call("GET", "/api/me", token, "", false), false)
 
 	endpoint := "https://example.com/" + store.NewID()
 	if _, err := pool.Exec(ctx, "INSERT INTO push_subscriptions(endpoint,user_id,relay_id,management_token,subscription_data,active) VALUES($1,$2,$1,'','{}',true)", endpoint, client); err != nil {
