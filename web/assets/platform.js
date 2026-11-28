@@ -15,7 +15,8 @@
   // The admin login page is a real path (not a hash route) and shows neither
   // the install overlay nor the notification gate.
   function onAdminLogin() {
-    return window.location.pathname.replace(/\/+$/, '') === '/admin/login'
+    const p = window.location.pathname.replace(/\/+$/, '')
+    return p === '/admin/login' || (p === '/admin' && !window.location.hash)
   }
 
   window.__pmPlatform = {

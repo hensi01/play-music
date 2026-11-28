@@ -537,7 +537,11 @@ const pages = {
 }
 
 async function renderAdminPage(container) {
-  if (!auth.user?.isAdmin) {
+  if (!auth.user) {
+    window.location.assign('/admin/login')
+    return
+  }
+  if (!auth.user.isAdmin) {
     navigate('/')
     return
   }
@@ -1996,6 +2000,7 @@ function renderLogin(container) {
         ),
         form,
         guestBackBtn,
+        el('a', { class: 'login-admin-link', href: '/admin/login' }, 'Acesso administrativo'),
       ),
     ),
   )
@@ -2486,6 +2491,10 @@ function render() {
   }
 
   if (window.__pmPlatform.onAdminLogin()) {
+    if (auth.user?.isAdmin) {
+      window.location.replace('/#/admin')
+      return
+    }
     renderAdminLogin(root)
     return
   }
