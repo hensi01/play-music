@@ -1,4 +1,4 @@
-﻿package server
+package server
 
 import (
 	"context"
@@ -141,6 +141,9 @@ func (s *Server) routes() []route {
 		{"GET /api/admin/artists", requireAdmin(s.handleArtists)},
 		{"GET /api/admin/songs", requireAdmin(s.handleAdminSongs)},
 		{"POST /api/admin/songs", requireAdmin(s.handleAdminUploadSong)},
+		{"DELETE /api/admin/songs/{id}", s.requireAdminSession(s.handleAdminDeleteSong)},
+		{"POST /api/admin/songs/bulk-delete", s.requireAdminSession(s.handleAdminDeleteSongs)},
+		{"GET /api/admin/playlists", s.requireAdminSession(s.handleAdminPlaylists)},
 		{"PUT /api/admin/songs/{id}/country", requireAdmin(s.handleAdminUpdateSongCountry)},
 		{"POST /api/admin/albums/{id}/photo", requireAdmin(s.uploadPhoto(store.EntityAlbum))},
 		{"DELETE /api/admin/albums/{id}/photo", requireAdmin(s.deletePhoto(store.EntityAlbum))},
@@ -253,21 +256,23 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	apiKey := s.requireAdminAPIKey(next)
+	session := s.requireAdminSession(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(apiKeyHeader) != "" {
 			apiKey(w, r)
 			return
 		}
+		session(w, r)
+	}
+}
+
+func (s *Server) requireAdminSession(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := s.authenticate(w, r, true)
 		if !ok {
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
-		if !claims.IsAdmin {
-			if country := phone.CountryOf(claims.Phone); country != "" {
-				ctx = store.WithCountry(ctx, country)
-			}
-		}
 		next(w, r.WithContext(ctx))
 	}
 }

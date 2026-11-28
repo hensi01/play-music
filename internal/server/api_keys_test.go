@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// The public API docs must be served, and every admin route documented in them
-// must be reachable only with an API key (or a dashboard session), never open.
+// The docs require dashboard sessions for administrative routes and advertise
+// integration keys only where the route accepts them.
 func TestPublicSwaggerFilesAndAdminSecurity(t *testing.T) {
 	h := testStaticServer().handleStatic()
 	for _, path := range []string{"/docs/", "/docs/swagger-ui-bundle.js", "/docs/swagger-ui.css", "/docs/docs.js"} {
@@ -42,19 +42,29 @@ func TestPublicSwaggerFilesAndAdminSecurity(t *testing.T) {
 	if !found {
 		t.Fatal("upload sem autenticação por chave na documentação")
 	}
+	sessionOnly := map[string]bool{
+		"get /api/admin/playlists":          true,
+		"delete /api/admin/songs/{id}":      true,
+		"post /api/admin/songs/bulk-delete": true,
+	}
 	for path, methods := range spec.Paths {
 		if !strings.HasPrefix(path, "/api/admin/") && path != "/api/scan" {
 			continue
 		}
 		for method, op := range methods {
-			hasKey := false
+			var hasKey, hasSession bool
 			for _, sec := range op.Security {
-				if _, ok := sec["ApiKey"]; ok {
-					hasKey = true
+				if len(sec) == 0 {
+					t.Fatalf("admin sem autenticação em %s %s", method, path)
 				}
+				_, key := sec["ApiKey"]
+				_, session := sec["AdminJWT"]
+				hasKey = hasKey || key
+				hasSession = hasSession || session
 			}
-			if !hasKey {
-				t.Fatalf("admin sem chave em %s %s", method, path)
+			wantKey := !sessionOnly[method+" "+path]
+			if !hasSession || hasKey != wantKey {
+				t.Fatalf("autenticação incorreta em %s %s: sessão=%t chave=%t", method, path, hasSession, hasKey)
 			}
 		}
 	}

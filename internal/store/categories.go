@@ -194,6 +194,14 @@ func (s *Store) CategorySongIDs(ctx context.Context) (map[string][]string, error
 	return groupSongCategories(rows)
 }
 
+func (s *Store) CategorySongIDsForSongs(ctx context.Context, ids []string) (map[string][]string, error) {
+	rows, err := s.pool.Query(ctx, "SELECT song_id, category_id FROM category_songs WHERE song_id = ANY($1)", ids)
+	if err != nil {
+		return nil, err
+	}
+	return groupSongCategories(rows)
+}
+
 func (s *Store) SearchCategories(ctx context.Context, q string, limit int) ([]model.Category, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+categoryColsFor("$3")+` FROM categories c
 		WHERE unaccent(c.name) ILIKE unaccent($1) ESCAPE '\'

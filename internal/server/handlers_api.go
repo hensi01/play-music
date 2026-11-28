@@ -775,6 +775,11 @@ func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 		}
 		filterCountry = normalized
 	}
+	query := r.URL.Query()
+	if query.Has("page") || query.Has("sort") || query.Has("order") {
+		s.writeAdminSongsPage(w, r, filterCountry)
+		return
+	}
 	songs, err := s.store.AllSongs(ctx)
 	if err != nil {
 		handleStoreError(w, err)

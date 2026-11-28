@@ -522,6 +522,18 @@
             "items": {
               "$ref": "#/components/schemas/Category"
             }
+          },
+          "page": {
+            "type": "integer",
+            "description": "Página retornada. Presente em consultas paginadas."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Tamanho da página. Presente em consultas paginadas."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Total de músicas que atendem ao filtro. Presente em consultas paginadas."
           }
         }
       }
@@ -752,7 +764,37 @@
         "summary": "Lista até 100 avisos publicados",
         "description": "Retorna avisos globais publicados, inclusive os com envio push incerto.",
         "responses": {
-          "200": { "description": "Lista de avisos", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "body": { "type": "string" }, "url": { "type": "string" }, "publishedAt": { "type": "string", "format": "date-time" } } } } } } }
+          "200": {
+            "description": "Lista de avisos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "body": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "publishedAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1095,7 +1137,9 @@
               "application/json": {
                 "schema": {
                   "allOf": [
-                    { "$ref": "#/components/schemas/User" },
+                    {
+                      "$ref": "#/components/schemas/User"
+                    },
                     {
                       "type": "object",
                       "properties": {
@@ -1104,7 +1148,9 @@
                           "description": "Indica se a conta atingiu 10 músicas diferentes com escuta qualificada."
                         }
                       },
-                      "required": ["activationRequired"]
+                      "required": [
+                        "activationRequired"
+                      ]
                     }
                   ]
                 }
@@ -3166,7 +3212,55 @@
           }
         ],
         "operationId": "get_api_admin_songs",
-        "description": "Administrar músicas."
+        "description": "Lista as músicas. page, sort ou order ativam a paginação de 25 faixas. Sem esses parâmetros, retorna o catálogo completo.",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "createdAt",
+                "duration"
+              ],
+              "default": "createdAt"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "summary": "Enviar música",
@@ -3236,6 +3330,180 @@
           }
         },
         "operationId": "post_api_admin_songs"
+      }
+    },
+    "/api/admin/songs/{id}": {
+      "delete": {
+        "summary": "Excluir música",
+        "tags": [
+          "Administração"
+        ],
+        "operationId": "delete_api_admin_song",
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "A música foi excluída ou já estava ausente."
+          },
+          "500": {
+            "description": "Não foi possível concluir a exclusão."
+          },
+          "401": {
+            "description": "Autenticação inválida"
+          },
+          "403": {
+            "description": "Sem permissão"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/admin/songs/bulk-delete": {
+      "post": {
+        "summary": "Excluir músicas em massa",
+        "tags": [
+          "Administração"
+        ],
+        "operationId": "post_api_admin_songs_bulk_delete",
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resultado por faixa, incluindo falhas parciais.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "results"
+                  ],
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string",
+                            "description": "Presente quando a faixa falhou."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Seleção inválida"
+          },
+          "401": {
+            "description": "Autenticação inválida"
+          },
+          "403": {
+            "description": "Sem permissão"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "songIds"
+                ],
+                "properties": {
+                  "songIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "maxItems": 100
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/playlists": {
+      "get": {
+        "summary": "Consultar playlists",
+        "tags": [
+          "Administração"
+        ],
+        "operationId": "get_api_admin_playlists",
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Playlists com proprietário e total de faixas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "name",
+                      "ownerName",
+                      "songCount"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "ownerName": {
+                        "type": "string"
+                      },
+                      "songCount": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Autenticação inválida"
+          },
+          "403": {
+            "description": "Sem permissão"
+          }
+        }
       }
     },
     "/api/admin/albums/{id}/photo": {

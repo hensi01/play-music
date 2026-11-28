@@ -2006,6 +2006,12 @@ select:disabled { cursor: not-allowed; opacity: 0.6; }
 .modal-scroll { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--outline, #2c2c36); border-radius: 8px; padding: 8px; }
 
 .admin-toolbar { display: flex; gap: 8px; margin: 12px 0; }
+.admin-toolbar > select { width: auto; max-width: 100%; }
+.admin-song-selection, .admin-pagination { flex-wrap: wrap; align-items: center; }
+.admin-song-selection label { display: flex; align-items: center; gap: 8px; }
+.admin-song-status { overflow-wrap: anywhere; }
+.admin-danger { color: var(--danger); }
+.admin-danger:disabled { opacity: 0.55; cursor: default; }
 .admin-table { display: flex; flex-direction: column; gap: 8px; }
 .admin-row {
   display: flex;

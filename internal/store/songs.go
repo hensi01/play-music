@@ -80,6 +80,28 @@ func (s *Store) SongExists(ctx context.Context, id string) (bool, error) {
 	return ok, err
 }
 
+// DeleteSong removes the audio before committing the catalogue deletion. The
+// row stays available for a retry if storage or the transaction fails.
+func (s *Store) DeleteSong(ctx context.Context, id string, removeAudio func(context.Context, string) error) error {
+	return dbTx(ctx, s, func(q queryer) error {
+		var path string
+		err := q.QueryRow(ctx, "DELETE FROM songs WHERE id=$1 RETURNING path", id).Scan(&path)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, "DELETE FROM artworks WHERE entity_type=$1 AND entity_id=$2", EntitySong, id); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, "DELETE FROM user_likes WHERE entity_type=$1 AND entity_id=$2", EntitySong, id); err != nil {
+			return err
+		}
+		return removeAudio(ctx, path)
+	})
+}
+
 func (s *Store) UpdateSongMeta(ctx context.Context, id, title, artist string) error {
 	return dbTx(ctx, s, func(q queryer) error {
 		var album, oldAlbumID string
@@ -251,6 +273,45 @@ func (s *Store) AllSongs(ctx context.Context) ([]model.Song, error) {
 		return nil, err
 	}
 	return collectSongs(rows)
+}
+
+const AdminSongsPageSize = 25
+
+type AdminSongsPage struct {
+	Songs    []model.Song `json:"songs"`
+	Page     int          `json:"page"`
+	PageSize int          `json:"pageSize"`
+	Total    int          `json:"total"`
+}
+
+func (s *Store) ListAdminSongsPage(ctx context.Context, country string, page int, sort string, ascending bool) (AdminSongsPage, error) {
+	const filter = "($1 = '' OR COALESCE(NULLIF(s.country, ''), 'all') = $1)"
+	result := AdminSongsPage{PageSize: AdminSongsPageSize}
+	column := "s.created_at"
+	if sort == "duration" {
+		column = "s.duration"
+	}
+	direction := " DESC"
+	if ascending {
+		direction = " ASC"
+	}
+	// Count and read the page from one snapshot, including during a bulk delete.
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM songs s WHERE "+filter, country).Scan(&result.Total); err != nil {
+			return err
+		}
+		lastPage := max(1, (result.Total+AdminSongsPageSize-1)/AdminSongsPageSize)
+		result.Page = min(max(1, page), lastPage)
+		rows, err := tx.Query(ctx, "SELECT "+songCols+" FROM songs s WHERE "+filter+
+			" ORDER BY "+column+direction+", s.id ASC LIMIT $2 OFFSET $3",
+			country, AdminSongsPageSize, (result.Page-1)*AdminSongsPageSize)
+		if err != nil {
+			return err
+		}
+		result.Songs, err = collectSongs(rows)
+		return err
+	})
+	return result, err
 }
 
 func (s *Store) SongsByAlbum(ctx context.Context, albumID string) ([]model.Song, error) {

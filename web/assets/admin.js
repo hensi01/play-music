@@ -9,7 +9,7 @@ let apiKeySession = 0
 export function clearPendingAPIKey() { pendingAPIKey = null; apiKeyCreating = false; apiKeyMessage = ''; apiKeySession++ }
 
 let adminTab = 'users'
-let adminState = { categories: [], songs: [], songCategoryIds: {}, categoryNames: {} }
+let adminState = { categories: [] }
 let adminRefreshSeq = 0
 let adSaving = false
 let adSavePending = null
@@ -21,6 +21,7 @@ function isAdminRefreshCurrent(seq) {
 export function renderAdmin() {
   const page = document.createElement('div')
   page.className = 'page-padding'
+  const songsView = { page: 1, sort: 'createdAt', order: 'desc', selected: new Map(), deleting: false, message: '' }
 
   const tabs = el(
     'div',
@@ -28,6 +29,7 @@ export function renderAdmin() {
     el('button', { class: `tab-btn ${adminTab === 'users' ? 'active' : ''}`, onclick: () => { adminTab = 'users'; refresh() } }, 'Usuários'),
     el('button', { class: `tab-btn ${adminTab === 'categories' ? 'active' : ''}`, onclick: () => { adminTab = 'categories'; refresh() } }, 'Categorias'),
     el('button', { class: `tab-btn ${adminTab === 'songs' ? 'active' : ''}`, onclick: () => { adminTab = 'songs'; refresh() } }, 'Músicas'),
+    el('button', { class: `tab-btn ${adminTab === 'playlists' ? 'active' : ''}`, onclick: () => { adminTab = 'playlists'; refresh() } }, 'Playlists'),
     el('button', { class: `tab-btn ${adminTab === 'notifications' ? 'active' : ''}`, onclick: () => { adminTab = 'notifications'; refresh() } }, 'Notificações'),
     el('button', { class: `tab-btn ${adminTab === 'ads' ? 'active' : ''}`, onclick: () => { adminTab = 'ads'; refresh() } }, 'Anúncios'),
     el('button', { class: `tab-btn ${adminTab === 'api-keys' ? 'active' : ''}`, onclick: () => { adminTab = 'api-keys'; refresh() } }, 'Chaves API'),
@@ -38,7 +40,7 @@ export function renderAdmin() {
   page.append(wrap)
 
   async function refresh() {
-    const names = ['users', 'categories', 'songs', 'notifications', 'ads', 'api-keys']
+    const names = ['users', 'categories', 'songs', 'playlists', 'notifications', 'ads', 'api-keys']
     tabs.querySelectorAll('button').forEach((tab, index) => {
       const selected = names[index] === adminTab
       tab.classList.toggle('active', selected)
@@ -49,7 +51,8 @@ export function renderAdmin() {
     wrap.className = ''
     if (adminTab === 'users') await renderUsers(wrap, seq)
     else if (adminTab === 'categories') await renderCategories(wrap, seq)
-    else if (adminTab === 'songs') await renderSongs(wrap, seq)
+    else if (adminTab === 'songs') await renderSongs(wrap, seq, songsView, refresh)
+    else if (adminTab === 'playlists') await renderPlaylists(wrap, seq)
     else if (adminTab === 'notifications') renderNotifications(wrap)
     else if (adminTab === 'ads') await renderAds(wrap, seq)
     else if (adminTab === 'api-keys') renderAPIKeys(wrap)
@@ -484,45 +487,41 @@ function categoryForm(cat) {
   )
 
   let assignedSongIds = []
-
-  endpoints.admin.category(cat.id).then((d) => {
-    assignedSongIds = d.songIds ?? []
-    buildList('')
-  }).catch(() => { buildList('') })
+  let songs = []
+  saveBtn.disabled = true
+  Promise.all([endpoints.admin.category(cat.id), endpoints.admin.songs()]).then(([category, data]) => {
+    assignedSongIds = category.songIds ?? []
+    songs = data.songs ?? []
+    saveBtn.disabled = false
+    buildList(filterInput.value)
+  }).catch((err) => { errEl.textContent = err.message })
 
   function buildList(filter) {
     songsBox.innerHTML = ''
-    const needSongs = adminState.songs.length === 0
-    ;(needSongs ? endpoints.admin.songs() : Promise.resolve({ songs: adminState.songs, categoryIds: adminState.songCategoryIds }))
-      .then((data) => {
-        const songs = data.songs ?? []
-        adminState.songs = songs
-        adminState.songCategoryIds = data.categoryIds ?? {}
-        const f = filter.toLowerCase()
-        for (const s of songs) {
-          if (f && !s.title.toLowerCase().includes(f) && !(s.artist || '').toLowerCase().includes(f)) continue
-          const box = el('input', { type: 'checkbox', id: `song-${s.id}` })
-          box.checked = assignedSongIds.includes(s.id)
-          box.addEventListener('change', () => {
-            if (box.checked) assignedSongIds.push(s.id)
-            else assignedSongIds = assignedSongIds.filter((x) => x !== s.id)
-          })
-          songsBox.append(
-            el('div', { class: 'admin-row' },
-              el('div', { class: 'admin-row-main', style: 'display:flex;align-items:center;gap:8px' },
-                el('img', { class: 'track-art', src: artworkUrl(s.id, 48), alt: '' }),
-                box,
-                el('span', {}, `${s.title}${s.artist ? ` — ${s.artist}` : ''}`),
-              ),
-              el('div', { class: 'admin-row-actions' },
-                el('button', { class: 'btn-secondary', onclick: () => uploadSongPhoto(s) }, 'Enviar foto'),
-                el('button', { class: 'btn-secondary', onclick: () => removeSongPhoto(s) }, 'Remover foto'),
-              ),
-            ),
-          )
-        }
-        if (songsBox.children.length === 0) songsBox.append(el('p', { class: 'modal-empty' }, 'Nenhuma música. Envie músicas na aba "Músicas".'))
+    const f = filter.toLowerCase()
+    for (const s of songs) {
+      if (f && !s.title.toLowerCase().includes(f) && !(s.artist || '').toLowerCase().includes(f)) continue
+      const box = el('input', { type: 'checkbox', id: `song-${s.id}` })
+      box.checked = assignedSongIds.includes(s.id)
+      box.addEventListener('change', () => {
+        if (box.checked) assignedSongIds.push(s.id)
+        else assignedSongIds = assignedSongIds.filter((x) => x !== s.id)
       })
+      songsBox.append(
+        el('div', { class: 'admin-row' },
+          el('div', { class: 'admin-row-main', style: 'display:flex;align-items:center;gap:8px' },
+            el('img', { class: 'track-art', src: artworkUrl(s.id, 48), alt: '' }),
+            box,
+            el('span', {}, `${s.title}${s.artist ? ` — ${s.artist}` : ''}`),
+          ),
+          el('div', { class: 'admin-row-actions' },
+            el('button', { class: 'btn-secondary', onclick: () => uploadSongPhoto(s) }, 'Enviar foto'),
+            el('button', { class: 'btn-secondary', onclick: () => removeSongPhoto(s) }, 'Remover foto'),
+          ),
+        ),
+      )
+    }
+    if (songsBox.children.length === 0) songsBox.append(el('p', { class: 'modal-empty' }, 'Nenhuma música. Envie músicas na aba "Músicas".'))
   }
 
   filterInput.addEventListener('input', (e) => buildList(e.target.value))
@@ -583,47 +582,178 @@ async function deleteCategory(c) {
   }
 }
 
-async function renderSongs(wrap, seq) {
-  const data = await endpoints.admin.songs().catch(() => ({ songs: [], categoryIds: {}, categoryList: [] }))
+async function renderPlaylists(wrap, seq) {
+  try {
+    const playlists = await endpoints.admin.playlists()
+    if (!isAdminRefreshCurrent(seq)) return
+    const table = el('div', { class: 'admin-table' })
+    if (!playlists.length) table.append(el('p', { class: 'empty-state' }, 'Nenhuma playlist cadastrada.'))
+    for (const playlist of playlists) {
+      table.append(el('div', { class: 'admin-row' },
+        el('div', { class: 'admin-row-main' },
+          el('p', { class: 'admin-row-title' }, playlist.name),
+          el('p', { class: 'admin-row-sub' }, playlist.ownerName),
+        ),
+        el('p', { class: 'admin-row-sub' }, pluralize(playlist.songCount, 'faixa', 'faixas')),
+      ))
+    }
+    wrap.append(table)
+  } catch (err) {
+    if (isAdminRefreshCurrent(seq)) wrap.append(el('p', { role: 'alert' }, err.message))
+  }
+}
+
+const SONG_SELECTION_LIMIT = 100
+const songDateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+
+async function renderSongs(wrap, seq, view, refresh) {
+  let data
+  try {
+    data = await endpoints.admin.songsPage({ page: view.page, sort: view.sort, order: view.order })
+  } catch (err) {
+    if (isAdminRefreshCurrent(seq)) {
+      wrap.append(el('p', { role: 'alert' }, err.message), el('button', { class: 'btn-secondary', onclick: refresh }, 'Tentar novamente'))
+    }
+    return
+  }
   if (!isAdminRefreshCurrent(seq)) return
   const songs = data.songs ?? []
-  adminState.songs = songs
-  adminState.songCategoryIds = data.categoryIds ?? {}
-  adminState.categoryNames = Object.fromEntries((data.categoryList ?? []).map((c) => [c.id, c.name]))
-  adminState.categories = data.categoryList ?? []
+  const categories = data.categoryList ?? []
+  const categoryNames = Object.fromEntries(categories.map((c) => [c.id, c.name]))
+  adminState.categories = categories
+  view.page = data.page
+  const pages = Math.max(1, Math.ceil(data.total / data.pageSize))
+
+  const sort = el('select', { class: 'form-input', 'aria-label': 'Ordenar músicas', onchange: () => {
+    const [field, order] = sort.value.split('/')
+    Object.assign(view, { page: 1, sort: field, order })
+    refresh()
+  } },
+  el('option', { value: 'createdAt/desc' }, 'Mais recentes primeiro'),
+  el('option', { value: 'createdAt/asc' }, 'Mais antigas primeiro'),
+  el('option', { value: 'duration/asc' }, 'Menor duração primeiro'),
+  el('option', { value: 'duration/desc' }, 'Maior duração primeiro'))
+  sort.value = view.sort + '/' + view.order
+
+  const bulkDelete = el('button', { class: 'btn-secondary admin-danger', onclick: () => removeSongs([...view.selected.keys()]) })
+  const selectPage = el('input', { type: 'checkbox' })
+  const selectionCount = el('span', { class: 'admin-row-sub', role: 'status' })
+  const status = el('p', { class: 'admin-row-sub admin-song-status', role: 'status' }, view.message)
+  const previous = el('button', { class: 'btn-secondary', onclick: () => { view.page--; refresh() } }, 'Anterior')
+  const next = el('button', { class: 'btn-secondary', onclick: () => { view.page++; refresh() } }, 'Próxima')
 
   wrap.append(
     el('div', { class: 'admin-toolbar' },
       el('button', { class: 'btn-accent', onclick: uploadForm }, 'Enviar música'),
       el('button', { class: 'btn-secondary', onclick: uploadFolderForm }, 'Enviar pasta'),
+      sort,
     ),
+    el('div', { class: 'admin-toolbar admin-song-selection' },
+      el('label', {}, selectPage, 'Selecionar esta página'),
+      bulkDelete, selectionCount,
+    ),
+    status,
   )
 
+  const checkboxes = new Map()
+  const deleteButtons = []
   const table = el('div', { class: 'admin-table' })
-  if (songs.length === 0) {
-    table.append(el('p', { class: 'empty-state' }, 'Nenhuma música no sistema ainda. Use "Enviar música".'))
-  }
-  for (const s of songs) {
-    const cats = (adminState.songCategoryIds[s.id] ?? []).map((cid) => adminState.categoryNames[cid]).filter(Boolean)
-    const chips = cats.map((n) => el('span', { class: 'chip' }, n))
+  if (!songs.length) table.append(el('p', { class: 'empty-state' }, 'Nenhuma música cadastrada.'))
+  for (const song of songs) {
+    const checkbox = el('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + song.title })
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) view.selected.set(song.id, song.title)
+      else view.selected.delete(song.id)
+      updateControls()
+    })
+    checkboxes.set(song.id, checkbox)
+    const deleteButton = el('button', { class: 'btn-secondary admin-danger', 'aria-label': 'Excluir ' + song.title, onclick: () => removeSongs([song.id], song.title) }, 'Excluir')
+    deleteButtons.push(deleteButton)
+    const cats = (data.categoryIds?.[song.id] ?? []).map((id) => categoryNames[id]).filter(Boolean)
+    const date = new Date(song.createdAt)
+    const createdAt = Number.isNaN(date.getTime()) ? '—' : songDateFormat.format(date)
     table.append(
       el('div', { class: 'admin-row' },
         el('div', { class: 'admin-row-main', style: 'display:flex;align-items:center;gap:8px' },
-          el('img', { class: 'track-art', src: artworkUrl(s.id, 48), alt: '' }),
+          checkbox,
+          el('img', { class: 'track-art', src: artworkUrl(song.id, 48), alt: '' }),
           el('div', { style: 'min-width:0' },
-            el('p', { class: 'admin-row-title' }, s.title),
-            el('p', { class: 'admin-row-sub' }, [s.artist || 'Desconhecido', s.format, fmtDuration(s.duration, { unknown: '' })].filter(Boolean).join(' • ')),
-            el('div', { class: 'admin-chips' }, ...chips),
+            el('p', { class: 'admin-row-title' }, song.title),
+            el('p', { class: 'admin-row-sub' }, [song.artist || 'Desconhecido', song.format, fmtDuration(song.duration)].filter(Boolean).join(' • ')),
+            el('p', { class: 'admin-row-sub' }, 'Criada em ' + createdAt),
+            el('div', { class: 'admin-chips' }, ...cats.map((name) => el('span', { class: 'chip' }, name))),
           ),
         ),
         el('div', { class: 'admin-row-actions' },
-          el('button', { class: 'btn-secondary', onclick: () => uploadSongPhoto(s) }, 'Enviar foto'),
-          el('button', { class: 'btn-secondary', onclick: () => removeSongPhoto(s) }, 'Remover foto'),
+          el('button', { class: 'btn-secondary', onclick: () => uploadSongPhoto(song) }, 'Enviar foto'),
+          el('button', { class: 'btn-secondary', onclick: () => removeSongPhoto(song) }, 'Remover foto'),
+          deleteButton,
         ),
       ),
     )
   }
-  wrap.append(table)
+  wrap.append(table, el('nav', { class: 'admin-toolbar admin-pagination', 'aria-label': 'Paginação de músicas' },
+    previous, el('span', { class: 'admin-row-sub' }, 'Página ' + data.page + ' de ' + pages + ' • ' + pluralize(data.total, 'música', 'músicas')), next,
+  ))
+
+  selectPage.addEventListener('change', () => {
+    for (const song of songs) {
+      if (selectPage.checked) view.selected.set(song.id, song.title)
+      else view.selected.delete(song.id)
+    }
+    updateControls()
+  })
+  updateControls()
+
+  function updateControls() {
+    const selectedHere = songs.filter((song) => view.selected.has(song.id)).length
+    const count = view.selected.size
+    for (const [id, checkbox] of checkboxes) {
+      checkbox.checked = view.selected.has(id)
+      checkbox.disabled = view.deleting || (!checkbox.checked && count >= SONG_SELECTION_LIMIT)
+    }
+    selectPage.checked = songs.length > 0 && selectedHere === songs.length
+    selectPage.indeterminate = selectedHere > 0 && !selectPage.checked
+    selectPage.disabled = view.deleting || !songs.length || (!selectPage.checked && count + songs.length - selectedHere > SONG_SELECTION_LIMIT)
+    bulkDelete.disabled = view.deleting || count === 0
+    bulkDelete.textContent = 'Excluir selecionadas'
+    selectionCount.textContent = pluralize(count, 'selecionada', 'selecionadas') + ' de até ' + SONG_SELECTION_LIMIT
+    deleteButtons.forEach((button) => { button.disabled = view.deleting })
+    sort.disabled = view.deleting
+    previous.disabled = view.deleting || view.page === 1
+    next.disabled = view.deleting || view.page === pages
+  }
+
+  async function removeSongs(ids, singleTitle) {
+    if (!ids.length || view.deleting) return
+    const target = singleTitle === undefined ? pluralize(ids.length, 'música selecionada', 'músicas selecionadas') : '“' + singleTitle + '”'
+    if (!confirm('Excluir definitivamente ' + target + '? O áudio será apagado do armazenamento.')) return
+    view.deleting = true
+    view.message = 'Excluindo músicas…'
+    status.textContent = view.message
+    updateControls()
+    try {
+      if (singleTitle !== undefined) {
+        await endpoints.admin.deleteSong(ids[0])
+        view.selected.delete(ids[0])
+        view.message = 'Música excluída.'
+      } else {
+        const { results } = await endpoints.admin.deleteSongs(ids)
+        const failures = []
+        for (const result of results) {
+          if (result.error) failures.push(view.selected.get(result.id) || result.id)
+          else view.selected.delete(result.id)
+        }
+        view.message = pluralize(results.length - failures.length, 'música excluída', 'músicas excluídas') + '.'
+        if (failures.length) view.message += ' Tente novamente para: ' + failures.join(', ') + '.'
+      }
+    } catch (err) {
+      view.message = err.message
+    } finally {
+      view.deleting = false
+      if (wrap.isConnected && adminTab === 'songs') refresh()
+    }
+  }
 }
 
 // mountModal builds a modal shell (backdrop plus centred panel) from its innards

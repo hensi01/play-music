@@ -232,8 +232,12 @@ func (s *Service) Delete(ctx context.Context, entityType, entityID string) error
 			s.log.Warn("cover mirror remove failed", "type", entityType, "id", entityID, "err", err)
 		}
 	}
-	s.cache.Invalidate(entityID)
+	s.Invalidate(entityID)
 	return nil
+}
+
+func (s *Service) Invalidate(entityID string) {
+	s.cache.Invalidate(entityID)
 }
 
 func (s *Service) resize(data []byte, size int) []byte {

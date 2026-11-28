@@ -63,7 +63,7 @@ docker compose up -d --build
 ```
 
 No primeiro boot as migrations criam o schema no Postgres e a varredura inicial
-indexa o bucket (músicas + capas + playlists `.m3u`). O servidor escuta em
+indexa o bucket (músicas e capas). O servidor escuta em
 `ND_ADDRESS:ND_PORT` (padrão `0.0.0.0:4533`), servindo a UI e a API juntas.
 
 ## API
@@ -117,7 +117,7 @@ internal/config/        (leitura do .env)
 internal/db/            (pgxpool + migrations SQL embutidas)
 internal/store/         (repositórios PostgreSQL + controle de acesso)
 internal/storage/       (cliente S3-compatible — MinIO)
-internal/scanner/       (varredura do bucket: áudio, capas, .m3u)
+internal/scanner/       (varredura do bucket: áudio e capas)
 internal/metadata/      (tags via dhowden/tag + ffprobe)
 internal/stream/        (URLs assinadas MinIO/S3 + transcode de formato)
 internal/artwork/       (capas: resize + cache disco/Redis + upload de foto)

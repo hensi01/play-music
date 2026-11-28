@@ -44,6 +44,29 @@ func (s *Store) GetPlaylists(ctx context.Context, userID string) ([]model.Playli
 	return collectPlaylists(rows)
 }
 
+type AdminPlaylist struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	OwnerName string `json:"ownerName"`
+	SongCount int    `json:"songCount"`
+}
+
+func (s *Store) ListAdminPlaylists(ctx context.Context) ([]AdminPlaylist, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, p.name, COALESCE(NULLIF(u.name, ''), NULLIF(u.username, ''), p.owner),
+		       (SELECT count(*) FROM playlist_tracks pt WHERE pt.playlist_id=p.id)
+		FROM playlists p LEFT JOIN users u ON u.id=p.user_id
+		ORDER BY p.name COLLATE "C", p.id`)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, func(row scanner) (AdminPlaylist, error) {
+		var p AdminPlaylist
+		err := row.Scan(&p.ID, &p.Name, &p.OwnerName, &p.SongCount)
+		return p, err
+	})
+}
+
 func (s *Store) SearchPlaylists(ctx context.Context, userID, q string, limit int) ([]model.Playlist, error) {
 	rows, err := s.pool.Query(ctx,
 		"SELECT "+playlistCols+` FROM playlists p
@@ -173,61 +196,6 @@ func (s *Store) ReorderPlaylistTracks(ctx context.Context, userID, id string, fr
 		ids = append(ids[:from], ids[from+1:]...)
 		ids = append(ids[:to], append([]string{item}, ids[to:]...)...)
 		return renumberPlaylist(ctx, q, ids)
-	})
-}
-
-// ImportPlaylist creates or replaces the admin playlist named after an imported
-// .m3u file. playlists has no uniqueness on (name, owner, user_id), so "replace"
-// is an explicit lookup rather than an ON CONFLICT branch that can never fire.
-func (s *Store) ImportPlaylist(ctx context.Context, userID, name, owner string, songPaths []string) error {
-	return dbTx(ctx, s, func(q queryer) error {
-		var plID string
-		err := q.QueryRow(ctx,
-			"SELECT id FROM playlists WHERE lower(name)=lower($1) AND owner=$2 AND user_id=$3 LIMIT 1",
-			name, owner, userID).Scan(&plID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = q.QueryRow(ctx,
-				`INSERT INTO playlists (id, name, comment, owner, user_id, created_at, updated_at)
-				 VALUES ($1, $2, '', $3, $4, now(), now()) RETURNING id`,
-				NewID(), name, owner, userID).Scan(&plID)
-		}
-		if err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx, "DELETE FROM playlist_tracks WHERE playlist_id=$1", plID); err != nil {
-			return err
-		}
-		if _, err := q.Exec(ctx,
-			"UPDATE playlists SET updated_at=now() WHERE id=$1", plID); err != nil {
-			return err
-		}
-		if len(songPaths) == 0 {
-			return nil
-		}
-		rows, err := q.Query(ctx, "SELECT path, id FROM songs WHERE path = ANY($1)", songPaths)
-		if err != nil {
-			return err
-		}
-		pairs, err := collect(rows, func(row scanner) (struct{ path, id string }, error) {
-			var p struct{ path, id string }
-			err := row.Scan(&p.path, &p.id)
-			return p, err
-		})
-		if err != nil {
-			return err
-		}
-		byPath := make(map[string]string, len(pairs))
-		for _, p := range pairs {
-			byPath[p.path] = p.id
-		}
-		// The track list was cleared above, so the insert starts at position 0.
-		ids := make([]string, 0, len(songPaths))
-		for _, path := range songPaths {
-			if id, ok := byPath[path]; ok {
-				ids = append(ids, id)
-			}
-		}
-		return insertPlaylistTracks(ctx, q, plID, ids)
 	})
 }
 

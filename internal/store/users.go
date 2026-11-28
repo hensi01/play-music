@@ -215,15 +215,6 @@ func (s *Store) HasAdmin(ctx context.Context) (bool, error) {
 	return ok, err
 }
 
-func (s *Store) GetAdminID(ctx context.Context) (string, error) {
-	var id string
-	err := s.pool.QueryRow(ctx, "SELECT id FROM users WHERE is_admin ORDER BY created_at LIMIT 1").Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return id, err
-}
-
 // BackfillLegacy assigns legacy rows (playlists, likes, history, queue) to
 // the admin user. Runs once on bootstrap.
 func (s *Store) BackfillLegacy(ctx context.Context, adminID string) error {

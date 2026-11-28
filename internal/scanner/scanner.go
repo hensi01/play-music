@@ -69,7 +69,7 @@ func (s *Scanner) Run(ctx context.Context) {
 	}
 
 	// Do not process an incomplete inventory or delete from it.
-	audios, coverByFolder, m3uFiles, seenPaths, err := collectInventory(ctx, s.st.List(ctx))
+	audios, coverByFolder, seenPaths, err := collectInventory(ctx, s.st.List(ctx))
 	if err != nil {
 		s.log.Error("list error", "err", err)
 		return
@@ -117,33 +117,18 @@ func (s *Scanner) Run(ctx context.Context) {
 		}
 	}
 
-	// Imported playlists belong to the admin, so they cannot be created without
-	// one; without an admin owner the import is skipped rather than attempted
-	// with an empty user id.
-	adminID, err := s.store.GetAdminID(ctx)
-	if err != nil {
-		s.log.Warn("no admin user for playlist import", "err", err)
-	} else {
-		for _, m3u := range m3uFiles {
-			if err := s.importM3U(ctx, m3u, adminID); err != nil {
-				s.log.Warn("m3u import failed", "file", m3u, "err", err)
-			}
-		}
-	}
-
 	s.log.Info("scan finished",
 		"added", added, "updated", updated, "skipped", skipped,
 		"deleted", deleted, "duration", time.Since(start).Round(time.Millisecond).String())
 }
 
-func collectInventory(ctx context.Context, objects <-chan minio.ObjectInfo) ([]audioObj, map[string]string, []string, map[string]bool, error) {
+func collectInventory(ctx context.Context, objects <-chan minio.ObjectInfo) ([]audioObj, map[string]string, map[string]bool, error) {
 	var audios []audioObj
 	covers := map[string]string{}
-	var playlists []string
 	seen := map[string]bool{}
 	for obj := range objects {
 		if obj.Err != nil {
-			return nil, nil, nil, nil, obj.Err
+			return nil, nil, nil, obj.Err
 		}
 		if obj.Size == 0 {
 			continue
@@ -154,8 +139,6 @@ func collectInventory(ctx context.Context, objects <-chan minio.ObjectInfo) ([]a
 		switch {
 		case stream.IsAudioExt(filepath.Ext(lower)):
 			audios = append(audios, audioObj{key, obj.Size, obj.LastModified})
-		case strings.HasSuffix(lower, ".m3u"):
-			playlists = append(playlists, key)
 		case coverNames[filepath.Base(lower)]:
 			folder := store.FolderOf(key)
 			if _, ok := covers[folder]; !ok {
@@ -164,9 +147,9 @@ func collectInventory(ctx context.Context, objects <-chan minio.ObjectInfo) ([]a
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
-	return audios, covers, playlists, seen, nil
+	return audios, covers, seen, nil
 }
 
 type audioResult struct{ added, updated, skipped int }
@@ -185,6 +168,13 @@ func (s *Scanner) processAudio(ctx context.Context, a audioObj, prev store.SongF
 		return audioResult{added: 1}
 	}
 	return audioResult{updated: 1}
+}
+
+// WithCatalogLock prevents catalog deletion from racing a scan of the bucket.
+func (s *Scanner) WithCatalogLock(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn()
 }
 
 func (s *Scanner) IndexFile(ctx context.Context, key, displayName string) (*model.Song, error) {
@@ -335,85 +325,6 @@ func (s *Scanner) importFolderCovers(ctx context.Context, coverByFolder map[stri
 		}
 	}
 	return nil
-}
-
-func (s *Scanner) importM3U(ctx context.Context, key, adminID string) error {
-	base := filepath.Base(key)
-	if strings.HasPrefix(base, ".") {
-		return nil
-	}
-	obj, err := s.st.Open(ctx, key, 0, -1)
-	if err != nil {
-		return err
-	}
-	defer obj.Close()
-	data, err := io.ReadAll(obj)
-	if err != nil {
-		return err
-	}
-	text := decodePlaylistText(data)
-	lines := strings.Split(text, "\n")
-	if len(lines) == 0 {
-		return nil
-	}
-	name := strings.TrimSuffix(base, filepath.Ext(base))
-	folder := store.FolderOf(key)
-
-	var paths []string
-	for _, raw := range lines {
-		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		entry := strings.ReplaceAll(line, "\\", "/")
-		entry = strings.TrimPrefix(entry, "/")
-		if folder != "" && !strings.HasPrefix(entry, folder) {
-			entry = folder + entry
-		}
-		paths = append(paths, entry)
-	}
-	if err := s.store.ImportPlaylist(ctx, adminID, name, "admin", paths); err != nil {
-		return err
-	}
-	s.log.Info("playlist imported", "name", name, "tracks", len(paths))
-	return nil
-}
-
-func decodePlaylistText(data []byte) string {
-	// BOM detection: UTF-8, UTF-16 LE/BE.
-	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
-		return string(data[3:])
-	}
-	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xFE {
-		return decodeUTF16(data[2:], true)
-	}
-	if len(data) >= 2 && data[0] == 0xFE && data[1] == 0xFF {
-		return decodeUTF16(data[2:], false)
-	}
-	return string(data)
-}
-
-func decodeUTF16(b []byte, littleEndian bool) string {
-	if len(b)%2 == 1 {
-		b = b[:len(b)-1]
-	}
-	u := make([]uint16, 0, len(b)/2)
-	for i := 0; i+1 < len(b); i += 2 {
-		if littleEndian {
-			u = append(u, uint16(b[i])|uint16(b[i+1])<<8)
-		} else {
-			u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
-		}
-	}
-	return strings.ToValidUTF8(string(runesFromUint16(u)), "")
-}
-
-func runesFromUint16(u []uint16) []rune {
-	r := make([]rune, len(u))
-	for i, v := range u {
-		r[i] = rune(v)
-	}
-	return r
 }
 
 func mtimeEqual(a, b time.Time) bool {
