@@ -233,6 +233,7 @@ func (s *Server) handleArtists(w http.ResponseWriter, r *http.Request) {
 // SQL count for the artist, not len(Albums).
 type artistDetail struct {
 	model.Artist
+	Songs    []model.Song  `json:"songs"`
 	TopSongs []model.Song  `json:"topSongs"`
 	Albums   []model.Album `json:"albums"`
 }
@@ -249,12 +250,17 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
+	songs, err := s.store.SongsByArtist(ctx, artist.ID)
+	if err != nil {
+		handleStoreError(w, err)
+		return
+	}
 	top, err := s.store.TopSongsByArtist(ctx, artist.ID, 10)
 	if err != nil {
 		handleStoreError(w, err)
 		return
 	}
-	if !s.addLikes(w, r, top) {
+	if !s.addLikes(w, r, songs) || !s.addLikes(w, r, top) {
 		return
 	}
 	liked, err := s.store.LikedSet(ctx, userIDOf(ctx), store.EntityArtist, artist.ID)
@@ -265,6 +271,7 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 	artist.Liked = liked
 	writeJSON(w, http.StatusOK, artistDetail{
 		Artist:   *artist,
+		Songs:    songs,
 		TopSongs: top,
 		Albums:   albums,
 	})
@@ -537,6 +544,7 @@ type adminUserRequest struct {
 	Username    string   `json:"username"`
 	Email       string   `json:"email"`
 	Phone       string   `json:"phone"`
+	Country     string   `json:"country"`
 	Password    string   `json:"password"`
 	IsAdmin     bool     `json:"isAdmin"`
 	CategoryIDs []string `json:"categoryIds"`
@@ -571,9 +579,9 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Telefone é obrigatório")
 			return
 		}
-		normalized, nerr := phone.Normalize(req.Phone)
+		normalized, nerr := phone.NormalizeForCountry(req.Country, req.Phone)
 		if nerr != nil {
-			writeError(w, http.StatusBadRequest, phone.ErrInvalid.Error())
+			writeError(w, http.StatusBadRequest, nerr.Error())
 			return
 		}
 		u.Phone = normalized
@@ -651,9 +659,9 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		empty := ""
 		patch.Phone = &empty // becoming an admin clears the phone
 	} else {
-		normalized, nerr := phone.Normalize(strings.TrimSpace(req.Phone))
+		normalized, nerr := phone.NormalizeForCountry(req.Country, strings.TrimSpace(req.Phone))
 		if nerr != nil {
-			writeError(w, http.StatusBadRequest, phone.ErrInvalid.Error())
+			writeError(w, http.StatusBadRequest, nerr.Error())
 			return
 		}
 		patch.Phone = &normalized
@@ -754,10 +762,28 @@ func (s *Server) handleAdminDeleteCategory(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	var filterCountry string
+	if rawCountry := strings.TrimSpace(r.URL.Query().Get("country")); rawCountry != "" {
+		normalized, err := phone.NormalizeSongCountry(rawCountry)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		filterCountry = normalized
+	}
 	songs, err := s.store.AllSongs(ctx)
 	if err != nil {
 		handleStoreError(w, err)
 		return
+	}
+	if filterCountry != "" {
+		filtered := make([]model.Song, 0, len(songs))
+		for _, song := range songs {
+			if song.Country == filterCountry || (song.Country == "" && filterCountry == "all") {
+				filtered = append(filtered, song)
+			}
+		}
+		songs = filtered
 	}
 	cats, err := s.store.CategorySongIDs(ctx)
 	if err != nil {
@@ -774,6 +800,25 @@ func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 		"categoryIds":  cats,
 		"categoryList": categories,
 	})
+}
+
+func (s *Server) handleAdminUpdateSongCountry(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Country string `json:"country"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	country, err := phone.NormalizeSongCountry(req.Country)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.UpdateSongCountry(r.Context(), r.PathValue("id"), country); err != nil {
+		handleStoreError(w, err)
+		return
+	}
+	writeNoContent(w)
 }
 
 const maxPhotoBytes = 15 << 20
@@ -884,6 +929,11 @@ func (s *Server) handleAdminUploadSong(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, tooLargeMessage(maxUploadBytes))
 		return
 	}
+	country, err := phone.NormalizeSongCountry(r.FormValue("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	file, header, err := r.FormFile("song")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Campo 'song' obrigatório (arquivo de áudio)")
@@ -964,6 +1014,11 @@ func (s *Server) handleAdminUploadSong(w http.ResponseWriter, r *http.Request) {
 	if title != "" || artist != "" {
 		if err := s.store.UpdateSongMeta(r.Context(), song.ID, title, artist); err != nil {
 			s.log.Warn("upload meta update", "err", err)
+		}
+	}
+	if country != "all" {
+		if err := s.store.UpdateSongCountry(r.Context(), song.ID, country); err != nil {
+			s.log.Warn("upload country update", "err", err)
 		}
 	}
 

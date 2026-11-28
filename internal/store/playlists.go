@@ -68,7 +68,7 @@ func (s *Store) GetPlaylist(ctx context.Context, userID, id string) (*model.Play
 	rows, err := s.pool.Query(ctx,
 		"SELECT pt.id, "+songCols+` FROM playlist_tracks pt
 		 JOIN songs s ON s.id=pt.song_id
-		 WHERE pt.playlist_id=$1 ORDER BY pt.position`, id)
+		 WHERE pt.playlist_id=$1 AND `+songCountryClause("$2")+` ORDER BY pt.position`, id, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

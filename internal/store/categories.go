@@ -10,9 +10,13 @@ import (
 	"play-music/internal/model"
 )
 
-const categoryCols = `
+func categoryColsFor(param string) string {
+	return `
 	c.id, c.name,
-	(SELECT count(*)::int FROM category_songs cs WHERE cs.category_id = c.id) AS song_count`
+	(SELECT count(*)::int FROM category_songs cs
+	 JOIN songs s ON s.id = cs.song_id
+	 WHERE cs.category_id = c.id AND ` + songCountryClause(param) + `) AS song_count`
+}
 
 func scanCategory(row scanner) (*model.Category, error) {
 	var c model.Category
@@ -74,8 +78,13 @@ func (s *Store) GetOrCreateCategory(ctx context.Context, name string) (string, e
 }
 
 func (s *Store) GetCategories(ctx context.Context) ([]model.Category, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+categoryCols+
-		" FROM categories c ORDER BY c.name")
+	rows, err := s.pool.Query(ctx, "SELECT "+categoryColsFor("$1")+` FROM categories c
+		WHERE ($1 = '' OR EXISTS (
+			SELECT 1 FROM category_songs cs
+			JOIN songs s ON s.id = cs.song_id
+			WHERE cs.category_id = c.id AND `+songCountryClause("$1")+`
+		))
+		ORDER BY c.name`, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +93,7 @@ func (s *Store) GetCategories(ctx context.Context) ([]model.Category, error) {
 
 func (s *Store) GetCategory(ctx context.Context, id string) (*model.Category, error) {
 	c, err := scanCategory(s.pool.QueryRow(ctx,
-		"SELECT "+categoryCols+" FROM categories c WHERE c.id=$1", id))
+		"SELECT "+categoryColsFor("$2")+" FROM categories c WHERE c.id=$1", id, CountryFromContext(ctx)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -148,8 +157,9 @@ func (s *Store) CategorySongs(ctx context.Context, categoryID string) ([]model.S
 	rows, err := s.pool.Query(ctx,
 		"SELECT "+songCols+` FROM songs s
 		 WHERE s.id IN (SELECT song_id FROM category_songs cs WHERE cs.category_id=$1)
+		   AND `+songCountryClause("$2")+`
 		 ORDER BY (SELECT position FROM category_songs cs2 WHERE cs2.category_id=$1 AND cs2.song_id=s.id),
-		          s.title COLLATE "C" ASC`, categoryID)
+		          s.title COLLATE "C" ASC`, categoryID, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -185,9 +195,14 @@ func (s *Store) CategorySongIDs(ctx context.Context) (map[string][]string, error
 }
 
 func (s *Store) SearchCategories(ctx context.Context, q string, limit int) ([]model.Category, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+categoryCols+` FROM categories c
+	rows, err := s.pool.Query(ctx, "SELECT "+categoryColsFor("$3")+` FROM categories c
 		WHERE unaccent(c.name) ILIKE unaccent($1) ESCAPE '\'
-		ORDER BY c.name LIMIT $2`, likePattern(q), limit)
+		  AND ($3 = '' OR EXISTS (
+			SELECT 1 FROM category_songs cs
+			JOIN songs s ON s.id = cs.song_id
+			WHERE cs.category_id = c.id AND `+songCountryClause("$3")+`
+		  ))
+		ORDER BY c.name LIMIT $2`, likePattern(q), limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

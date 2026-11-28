@@ -91,3 +91,20 @@ func notFoundIfEmpty(tag pgconn.CommandTag, err error) error {
 	}
 	return nil
 }
+
+type countryCtxKey struct{}
+
+// WithCountry binds a client country code ("br", "mx", "co") to ctx so catalog
+// queries restrict results to songs available in that country (plus "all").
+func WithCountry(ctx context.Context, country string) context.Context {
+	return context.WithValue(ctx, countryCtxKey{}, country)
+}
+
+// CountryFromContext returns the client country bound to ctx, or "" when
+// unrestricted (e.g. admin requests).
+func CountryFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(countryCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}

@@ -9,10 +9,13 @@ import (
 	"play-music/internal/model"
 )
 
-const artistCols = `
+func artistColsFor(param string) string {
+	cf := songCountryClause(param)
+	return `
 	a.id, a.name,
-	(SELECT count(*)::int FROM albums al WHERE al.artist_id=a.id) AS album_count,
-	(SELECT count(*)::int FROM songs s WHERE s.artist_id=a.id) AS song_count`
+	(SELECT count(*)::int FROM albums al WHERE al.artist_id=a.id AND (` + param + ` = '' OR EXISTS (SELECT 1 FROM songs s WHERE s.album_id=al.id AND ` + cf + `))) AS album_count,
+	(SELECT count(*)::int FROM songs s WHERE s.artist_id=a.id AND ` + cf + `) AS song_count`
+}
 
 func scanArtist(row scanner) (*model.Artist, error) {
 	var a model.Artist
@@ -54,9 +57,9 @@ func (s *Store) GetOrCreateArtist(ctx context.Context, name string) (string, err
 }
 
 func (s *Store) GetArtists(ctx context.Context) ([]model.Artist, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+artistCols+` FROM artists a
-		WHERE EXISTS (SELECT 1 FROM songs s WHERE s.artist_id=a.id)
-		ORDER BY a.name COLLATE "C" ASC`)
+	rows, err := s.pool.Query(ctx, "SELECT "+artistColsFor("$1")+` FROM artists a
+		WHERE EXISTS (SELECT 1 FROM songs s WHERE s.artist_id=a.id AND `+songCountryClause("$1")+`)
+		ORDER BY a.name COLLATE "C" ASC`, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +68,9 @@ func (s *Store) GetArtists(ctx context.Context) ([]model.Artist, error) {
 
 func (s *Store) GetArtist(ctx context.Context, id string) (*model.Artist, error) {
 	artist, err := scanArtist(s.pool.QueryRow(ctx,
-		"SELECT "+artistCols+" FROM artists a WHERE a.id=$1", id))
+		"SELECT "+artistColsFor("$2")+` FROM artists a
+		WHERE a.id=$1 AND ($2 = '' OR EXISTS (SELECT 1 FROM songs s WHERE s.artist_id=a.id AND `+songCountryClause("$2")+`))`,
+		id, CountryFromContext(ctx)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -73,9 +78,10 @@ func (s *Store) GetArtist(ctx context.Context, id string) (*model.Artist, error)
 }
 
 func (s *Store) SearchArtists(ctx context.Context, q string, limit int) ([]model.Artist, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+artistCols+` FROM artists a
+	rows, err := s.pool.Query(ctx, "SELECT "+artistColsFor("$3")+` FROM artists a
 		WHERE unaccent(a.name) ILIKE unaccent($1) ESCAPE '\'
-		ORDER BY a.name LIMIT $2`, likePattern(q), limit)
+		  AND ($3 = '' OR EXISTS (SELECT 1 FROM songs s WHERE s.artist_id=a.id AND `+songCountryClause("$3")+`))
+		ORDER BY a.name LIMIT $2`, likePattern(q), limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

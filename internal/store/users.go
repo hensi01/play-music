@@ -186,9 +186,9 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 }
 
 func (s *Store) UserCategories(ctx context.Context, userID string) ([]model.Category, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+categoryCols+` FROM user_categories uc
+	rows, err := s.pool.Query(ctx, "SELECT "+categoryColsFor("$2")+` FROM user_categories uc
 		JOIN categories c ON c.id = uc.category_id
-		WHERE uc.user_id=$1 ORDER BY c.name`, userID)
+		WHERE uc.user_id=$1 ORDER BY c.name`, userID, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

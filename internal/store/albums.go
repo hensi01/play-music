@@ -16,7 +16,13 @@ const albumCols = `
 	COALESCE(SUM(s.duration), 0)::float8 AS duration,
 	a.created_at`
 
-const albumJoin = ` FROM albums a LEFT JOIN songs s ON s.album_id=a.id`
+func albumJoinFor(param string) string {
+	return ` FROM albums a LEFT JOIN songs s ON s.album_id=a.id AND ` + songCountryClause(param)
+}
+
+func albumHaving(param string) string {
+	return ` (` + param + ` = '' OR COUNT(DISTINCT s.id) > 0)`
+}
 
 func scanAlbum(row scanner) (*model.Album, error) {
 	var a model.Album
@@ -64,8 +70,9 @@ func getOrCreateAlbum(ctx context.Context, q queryer, name, artist, artistID str
 }
 
 func (s *Store) GetAlbums(ctx context.Context) ([]model.Album, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoin+
-		` GROUP BY a.id ORDER BY a.name COLLATE "C" ASC, a.created_at`)
+	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoinFor("$1")+
+		` GROUP BY a.id HAVING`+albumHaving("$1")+` ORDER BY a.name COLLATE "C" ASC, a.created_at`,
+		CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +81,8 @@ func (s *Store) GetAlbums(ctx context.Context) ([]model.Album, error) {
 
 func (s *Store) GetAlbum(ctx context.Context, id string) (*model.Album, error) {
 	album, err := scanAlbum(s.pool.QueryRow(ctx,
-		"SELECT "+albumCols+albumJoin+" WHERE a.id=$1 GROUP BY a.id", id))
+		"SELECT "+albumCols+albumJoinFor("$2")+" WHERE a.id=$1 GROUP BY a.id HAVING"+albumHaving("$2"),
+		id, CountryFromContext(ctx)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -88,9 +96,10 @@ func (s *Store) AlbumExists(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Store) LikedAlbums(ctx context.Context, userID string, limit int) ([]model.Album, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoin+
+	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoinFor("$3")+
 		` JOIN user_likes ul ON ul.entity_type='`+EntityAlbum+`' AND ul.entity_id=a.id AND ul.user_id=$1
-		 GROUP BY a.id, ul.created_at ORDER BY ul.created_at DESC LIMIT $2`, userID, limit)
+		 GROUP BY a.id, ul.created_at HAVING`+albumHaving("$3")+` ORDER BY ul.created_at DESC LIMIT $2`,
+		userID, limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -109,9 +118,10 @@ func (s *Store) ApplyAlbumLikes(ctx context.Context, userID string, albums []mod
 }
 
 func (s *Store) SearchAlbums(ctx context.Context, q string, limit int) ([]model.Album, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoin+
+	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoinFor("$3")+
 		` WHERE (unaccent(a.name) ILIKE unaccent($1) ESCAPE '\' OR unaccent(a.artist) ILIKE unaccent($1) ESCAPE '\')
-		 GROUP BY a.id ORDER BY a.name LIMIT $2`, likePattern(q), limit)
+		 GROUP BY a.id HAVING`+albumHaving("$3")+` ORDER BY a.name LIMIT $2`,
+		likePattern(q), limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -119,8 +129,9 @@ func (s *Store) SearchAlbums(ctx context.Context, q string, limit int) ([]model.
 }
 
 func (s *Store) AlbumsByArtist(ctx context.Context, artistID string) ([]model.Album, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoin+
-		" WHERE a.artist_id=$1 GROUP BY a.id ORDER BY a.year, a.name", artistID)
+	rows, err := s.pool.Query(ctx, "SELECT "+albumCols+albumJoinFor("$2")+
+		" WHERE a.artist_id=$1 GROUP BY a.id HAVING"+albumHaving("$2")+" ORDER BY a.year, a.name",
+		artistID, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

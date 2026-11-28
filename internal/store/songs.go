@@ -19,8 +19,12 @@ const songCols = `
 	s.id, s.path, s.title, COALESCE(NULLIF(s.artist, ''), (SELECT ar.name FROM artists ar WHERE ar.id=s.artist_id), ''), COALESCE(s.artist_id, ''), s.album,
 	COALESCE(s.album_id, ''), s.year, s.genre, s.duration, s.format, s.bitrate,
 	s.sample_rate, s.track_number, s.disc_number, s.size, s.has_cover,
-	s.created_at, s.updated_at, s.play_count,
+	s.country, s.created_at, s.updated_at, s.play_count,
 	FALSE AS liked`
+
+func songCountryClause(param string) string {
+	return "(" + param + " = '' OR s.country = 'all' OR s.country = " + param + ")"
+}
 
 // songDest is the destination list for a songCols row. It is the only place
 // the column order is written down; every song query reads through it.
@@ -28,7 +32,7 @@ func songDest(s *model.Song) []any {
 	return []any{
 		&s.ID, &s.Path, &s.Title, &s.Artist, &s.ArtistID, &s.Album, &s.AlbumID,
 		&s.Year, &s.Genre, &s.Duration, &s.Format, &s.Bitrate, &s.SampleRate,
-		&s.TrackNumber, &s.DiscNumber, &s.Size, &s.HasCover, &s.CreatedAt,
+		&s.TrackNumber, &s.DiscNumber, &s.Size, &s.HasCover, &s.Country, &s.CreatedAt,
 		&s.UpdatedAt, &s.PlayCount, &s.Liked,
 	}
 }
@@ -55,11 +59,19 @@ func collectSongs(rows pgx.Rows) ([]model.Song, error) {
 
 func (s *Store) GetSong(ctx context.Context, id string) (*model.Song, error) {
 	song, err := scanSong(s.pool.QueryRow(ctx,
-		"SELECT "+songCols+" FROM songs s WHERE s.id=$1", id))
+		"SELECT "+songCols+" FROM songs s WHERE s.id=$1 AND "+songCountryClause("$2"),
+		id, CountryFromContext(ctx)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return song, err
+}
+
+func (s *Store) UpdateSongCountry(ctx context.Context, id, country string) error {
+	tag, err := s.pool.Exec(ctx,
+		"UPDATE songs SET country=$2, updated_at=now() WHERE id=$1",
+		id, country)
+	return notFoundIfEmpty(tag, err)
 }
 
 func (s *Store) SongExists(ctx context.Context, id string) (bool, error) {
@@ -103,6 +115,8 @@ func (s *Store) UpdateSongMeta(ctx context.Context, id, title, artist string) er
 	})
 }
 
+// UpsertSong inserts a scanned song (defaulting country to 'all') or updates
+// audio/tag fields on conflict without overwriting the assigned country.
 func (s *Store) UpsertSong(ctx context.Context, song *model.Song, mtime time.Time, size int64) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
@@ -201,7 +215,8 @@ func (s *Store) SearchSongs(ctx context.Context, q string, limit int) ([]model.S
 		 WHERE (unaccent(s.title) ILIKE unaccent($1) ESCAPE '\'
 		     OR unaccent(s.artist) ILIKE unaccent($1) ESCAPE '\'
 		     OR unaccent(s.album) ILIKE unaccent($1) ESCAPE '\')
-		 ORDER BY s.title LIMIT $2`, likePattern(q), limit)
+		   AND `+songCountryClause("$3")+`
+		 ORDER BY s.title LIMIT $2`, likePattern(q), limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +225,8 @@ func (s *Store) SearchSongs(ctx context.Context, q string, limit int) ([]model.S
 
 func (s *Store) RecentlyAddedSongs(ctx context.Context, limit int) ([]model.Song, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+songCols+
-		" FROM songs s ORDER BY s.created_at DESC, s.title LIMIT $1", limit)
+		" FROM songs s WHERE "+songCountryClause("$2")+" ORDER BY s.created_at DESC, s.title LIMIT $1",
+		limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +235,8 @@ func (s *Store) RecentlyAddedSongs(ctx context.Context, limit int) ([]model.Song
 
 func (s *Store) MostPlayedSongs(ctx context.Context, limit int) ([]model.Song, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+songCols+
-		" FROM songs s ORDER BY s.play_count DESC, s.updated_at DESC, s.title LIMIT $1", limit)
+		" FROM songs s WHERE "+songCountryClause("$2")+" ORDER BY s.play_count DESC, s.updated_at DESC, s.title LIMIT $1",
+		limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +245,8 @@ func (s *Store) MostPlayedSongs(ctx context.Context, limit int) ([]model.Song, e
 
 func (s *Store) AllSongs(ctx context.Context) ([]model.Song, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+songCols+
-		` FROM songs s ORDER BY s.title COLLATE "C" ASC`)
+		` FROM songs s WHERE `+songCountryClause("$1")+` ORDER BY s.title COLLATE "C" ASC`,
+		CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +255,9 @@ func (s *Store) AllSongs(ctx context.Context) ([]model.Song, error) {
 
 func (s *Store) SongsByAlbum(ctx context.Context, albumID string) ([]model.Song, error) {
 	rows, err := s.pool.Query(ctx,
-		"SELECT "+songCols+" FROM songs s WHERE s.album_id=$1 ORDER BY s.disc_number, s.track_number, s.title",
-		albumID)
+		"SELECT "+songCols+" FROM songs s WHERE s.album_id=$1 AND "+songCountryClause("$2")+
+			" ORDER BY s.disc_number, s.track_number, s.title",
+		albumID, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -247,9 +266,20 @@ func (s *Store) SongsByAlbum(ctx context.Context, albumID string) ([]model.Song,
 
 func (s *Store) TopSongsByArtist(ctx context.Context, artistID string, limit int) ([]model.Song, error) {
 	rows, err := s.pool.Query(ctx,
-		"SELECT "+songCols+" FROM songs s WHERE s.artist_id=$1"+
+		"SELECT "+songCols+" FROM songs s WHERE s.artist_id=$1 AND "+songCountryClause("$3")+
 			` ORDER BY s.play_count DESC, s.updated_at DESC LIMIT $2`,
-		artistID, limit)
+		artistID, limit, CountryFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return collectSongs(rows)
+}
+
+func (s *Store) SongsByArtist(ctx context.Context, artistID string) ([]model.Song, error) {
+	rows, err := s.pool.Query(ctx,
+		"SELECT "+songCols+" FROM songs s WHERE s.artist_id=$1 AND "+songCountryClause("$2")+
+			` ORDER BY s.album, s.disc_number, s.track_number, s.title COLLATE "C" ASC`,
+		artistID, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +289,8 @@ func (s *Store) TopSongsByArtist(ctx context.Context, artistID string, limit int
 func (s *Store) LikedSongs(ctx context.Context, userID string, limit int) ([]model.Song, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+songCols+` FROM songs s
 		 JOIN user_likes ul ON ul.entity_type='`+EntitySong+`' AND ul.entity_id=s.id AND ul.user_id=$1
-		 ORDER BY ul.created_at DESC LIMIT $2`, userID, limit)
+		 WHERE `+songCountryClause("$3")+`
+		 ORDER BY ul.created_at DESC LIMIT $2`, userID, limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +301,8 @@ func (s *Store) HistorySongs(ctx context.Context, userID string, limit int) ([]m
 	rows, err := s.pool.Query(ctx, "SELECT "+songCols+` FROM songs s
 		 JOIN (SELECT song_id, max(played_at) AS last FROM history WHERE user_id=$1
 		       GROUP BY song_id ORDER BY last DESC LIMIT $2) h ON h.song_id = s.id
-		 ORDER BY h.last DESC`, userID, limit)
+		 WHERE `+songCountryClause("$3")+`
+		 ORDER BY h.last DESC`, userID, limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

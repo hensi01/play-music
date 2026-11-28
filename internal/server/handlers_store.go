@@ -14,14 +14,15 @@ import (
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Phone string `json:"phone"`
+		Phone   string `json:"phone"`
+		Country string `json:"country"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	normalized, err := phone.Normalize(strings.TrimSpace(req.Phone))
+	normalized, err := phone.NormalizeForCountry(req.Country, strings.TrimSpace(req.Phone))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, phone.ErrInvalid.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

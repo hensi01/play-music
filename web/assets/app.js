@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, phoneMask, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, QUALIFIED_LISTEN_EVENT, ACTIVATION_REQUIRED_EVENT, decodeBase64URL } from './api.js'
+import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, QUALIFIED_LISTEN_EVENT, ACTIVATION_REQUIRED_EVENT, decodeBase64URL } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtDurationLong, pluralize } from './format.js'
 import * as player from './player.js'
@@ -144,8 +144,8 @@ async function refreshAuth() {
   }
 }
 
-async function doLogin(mode, credential, password) {
-  const body = mode === 'client' ? { phone: credential } : { username: credential, password }
+async function doLogin(mode, credential, password, country = 'br') {
+  const body = mode === 'client' ? { phone: credential, country } : { username: credential, password }
   const endpoint = mode === 'admin' ? '/auth/admin/login' : '/auth/login'
   const res = await api.fetch(endpoint, {
     method: 'POST',
@@ -159,6 +159,7 @@ async function doLogin(mode, credential, password) {
 }
 
 function doLogout() {
+  draftPhone = ''
   setToken(null)
   setAuth({ user: null })
   navigate('/')
@@ -505,6 +506,8 @@ const pages = {
   '/': renderHome,
   '/search': renderSearch,
   '/library': renderLibrary,
+  '/artists': renderArtists,
+  '/artist/:id': renderArtistById,
   '/recommendations': renderRecommendations,
   '/recommended-artist/:name': renderArtist,
   '/liked': renderLiked,
@@ -552,13 +555,17 @@ async function renderHome(container) {
   container.innerHTML = ''
   container.append(el('div', { class: 'page-padding' }, el('h1', { class: 'page-title' }, greeting())))
   try {
-    const [home, rec, albums] = await Promise.all([
+    const [home, rec, albums, artists, allSongs] = await Promise.all([
       endpoints.home(),
       endpoints.recommendations().catch(() => ({ songs: [], artists: [], tastes: [] })),
       endpoints.albums().catch(() => []),
+      endpoints.artists().catch(() => []),
+      endpoints.songs().catch(() => []),
     ])
+    const artistCoverMap = buildArtistCoverMap(allSongs)
     const sectionsEl = []
     if (rec.songs?.length) sectionsEl.push(section('Para você', rec.songs.slice(0, 10).map((song) => songCard(song, () => player.playContext(rec.songs, rec.songs.indexOf(song))))))
+    if (artists.length) sectionsEl.push(section('Artistas', artists.slice(0, 14).map((a) => artistCard(a, artistCoverMap.get(a.id)))))
     if (rec.artists?.length) sectionsEl.push(section('Artistas para você', rec.artists.slice(0, 10).map((a) => card({ image: artworkUrl(a.songId, 300), title: a.name, subtitle: 'Artista', onClick: () => navigate(`/recommended-artist/${encodeURIComponent(a.name)}`) }))))
     if (albums.length) sectionsEl.push(section('Álbuns', albums.slice(0, 12).map((album) => albumCard(album, '/'))))
     for (const s of home.sections ?? []) {
@@ -610,17 +617,167 @@ async function renderRecommendations(container) {
   } catch (err) { renderError(container, err) }
 }
 
+function buildArtistCoverMap(songs = []) {
+  const map = new Map()
+  for (const song of songs) {
+    if (song?.artistId && !map.has(song.artistId)) {
+      map.set(song.artistId, song.id)
+    }
+  }
+  return map
+}
+
+function artistCard(artist, coverSongId) {
+  return card({
+    image: artworkUrl(coverSongId || artist.id, 300),
+    title: artist.name,
+    subtitle: pluralize(artist.songCount ?? 0, 'música', 'músicas'),
+    onClick: () => navigate(`/artist/${encodeURIComponent(artist.id)}`),
+  })
+}
+
+async function renderArtists(container) {
+  container.innerHTML = ''
+  container.append(el('div', { class: 'page-padding' }, el('h1', { class: 'page-title' }, 'Artistas'), spinner()))
+  try {
+    const [artists, allSongs] = await Promise.all([
+      endpoints.artists(),
+      endpoints.songs().catch(() => []),
+    ])
+    const coverMap = buildArtistCoverMap(allSongs)
+    const grid = el('div', { class: 'card-wrap' })
+    const filterInput = el('input', {
+      type: 'search',
+      class: 'search-input',
+      placeholder: 'Filtrar artistas...',
+      oninput: (e) => renderGrid(e.target.value),
+    })
+
+    function renderGrid(query = '') {
+      const q = query.trim().toLocaleLowerCase()
+      const filtered = artists.filter((a) => !q || (a.name || '').toLocaleLowerCase().includes(q))
+      grid.innerHTML = ''
+      if (filtered.length === 0) {
+        grid.append(emptyState('Nenhum artista encontrado.'))
+        return
+      }
+      for (const a of filtered) {
+        grid.append(artistCard(a, coverMap.get(a.id)))
+      }
+    }
+
+    renderGrid('')
+    container.innerHTML = ''
+    container.append(
+      el('div', { class: 'page-padding' },
+        el('h1', { class: 'page-title' }, 'Artistas'),
+        el('div', { class: 'search-bar', style: 'margin-bottom:18px' },
+          el('div', { class: 'search-input-wrap' }, el('span', { class: 'search-icon', html: icons.search }), filterInput),
+        ),
+        grid,
+      ),
+    )
+  } catch (err) { renderError(container, err) }
+}
+
+async function renderArtistById(container, params) {
+  container.innerHTML = ''
+  container.append(spinner())
+  try {
+    const detail = await endpoints.artist(params.id)
+    const songs = detail.songs ?? detail.topSongs ?? []
+    const duration = songs.reduce((total, song) => total + (Number(song.duration) || 0), 0)
+    const coverId = songs[0]?.id || detail.id
+    const meta = [
+      pluralize(songs.length, 'música', 'músicas'),
+      duration > 0 ? fmtDurationLong(duration) : null,
+    ].filter(Boolean).join(' • ')
+
+    const header = el(
+      'div',
+      { class: 'detail-header horizontal artist-detail-header' },
+      el('img', { class: 'detail-art', src: artworkUrl(coverId, 480), alt: detail.name, loading: 'lazy' }),
+      el(
+        'div',
+        { class: 'detail-info' },
+        el('p', { class: 'detail-type' }, 'Artista'),
+        el('h1', { class: 'detail-title' }, detail.name),
+        el('p', { class: 'detail-meta' }, meta),
+        el(
+          'div',
+          { class: 'detail-actions' },
+          el(
+            'button',
+            { class: 'btn-accent', disabled: songs.length === 0, onclick: () => player.playContext(songs, 0) },
+            icon('play'),
+            'Tocar tudo',
+          ),
+          el(
+            'button',
+            {
+              class: 'btn-secondary',
+              disabled: songs.length === 0,
+              onclick: () => playShuffle(songs),
+            },
+            icon('shuffle'),
+            'Aleatório',
+          ),
+        ),
+      ),
+    )
+
+    const content = el('div', { class: 'detail-content' })
+    content.append(el('h2', { class: 'section-title' }, 'Todas as músicas'))
+    if (songs.length === 0) {
+      content.append(emptyState('Este artista ainda não tem músicas cadastradas.'))
+    } else {
+      const rows = songs.map((song, i) =>
+        trackRow(song, i, { onPlay: (_s, index) => player.playContext(songs, index) }),
+      )
+      content.append(el('div', { class: 'track-list' }, ...rows))
+    }
+    content.append(
+      el('button', { class: 'back-link', onclick: () => navigate('/artists') }, icon('arrowLeft'), 'Voltar para artistas'),
+    )
+
+    container.innerHTML = ''
+    container.append(el('div', { class: 'page' }, header, content))
+  } catch (err) { renderError(container, err) }
+}
+
 async function renderArtist(container, params) {
   container.innerHTML = ''
   container.append(spinner())
   try {
     const allSongs = await endpoints.songs()
     const songs = allSongs.filter((song) => (song.artist || '').trim().toLocaleLowerCase() === params.name.trim().toLocaleLowerCase())
-    const page = el('div', { class: 'page-padding' }, el('h1', { class: 'page-title' }, params.name))
-    if (songs.length) page.append(el('div', { class: 'track-list' }, ...songs.map((song, i) => trackRow(song, i, { onPlay: (_song, index) => player.playContext(songs, index) }))))
-    else page.append(emptyState('Nenhuma música disponível.'))
+    const header = el(
+      'div',
+      { class: 'detail-header horizontal artist-detail-header' },
+      el('img', { class: 'detail-art', src: artworkUrl(songs[0]?.id || '', 480), alt: params.name, loading: 'lazy' }),
+      el(
+        'div',
+        { class: 'detail-info' },
+        el('p', { class: 'detail-type' }, 'Artista'),
+        el('h1', { class: 'detail-title' }, params.name),
+        el('p', { class: 'detail-meta' }, pluralize(songs.length, 'música', 'músicas')),
+        el(
+          'div',
+          { class: 'detail-actions' },
+          el(
+            'button',
+            { class: 'btn-accent', disabled: songs.length === 0, onclick: () => player.playContext(songs, 0) },
+            icon('play'),
+            'Tocar tudo',
+          ),
+        ),
+      ),
+    )
+    const content = el('div', { class: 'detail-content' })
+    if (songs.length) content.append(el('div', { class: 'track-list' }, ...songs.map((song, i) => trackRow(song, i, { onPlay: (_song, index) => player.playContext(songs, index) }))))
+    else content.append(emptyState('Nenhuma música disponível.'))
     container.innerHTML = ''
-    container.append(page)
+    container.append(el('div', { class: 'page' }, header, content))
   } catch (err) { renderError(container, err) }
 }
 
@@ -692,11 +849,16 @@ function renderSearchResults(container, results) {
   if ((all || searchType === 'albums') && albums.length > 0) {
     container.append(section('Álbuns', albums.map((album) => albumCard(album, '/search'))))
   }
+  const artists = results.artists ?? []
+  if (all && artists.length > 0) {
+    container.append(section('Artistas', artists.map((a) => artistCard(a))))
+  }
   const total =
     (all || searchType === 'songs' ? songs.length : 0) +
     (all || searchType === 'categories' ? cats.length : 0) +
     (all || searchType === 'playlists' ? pls.length : 0) +
-    (all || searchType === 'albums' ? albums.length : 0)
+    (all || searchType === 'albums' ? albums.length : 0) +
+    (all ? artists.length : 0)
   if (total === 0) {
     container.append(el('p', { class: 'empty-state' }, `Nada encontrado para “${searchQuery}”.`))
   }
@@ -761,13 +923,14 @@ async function loadLibrary() {
   if (libLoading) return
   libLoading = true
   const epoch = sessionEpoch
-  const [s, p, c, a] = await Promise.allSettled([endpoints.songs(), endpoints.playlists(), endpoints.categories(), endpoints.albums()])
+  const [s, p, c, a, ar] = await Promise.allSettled([endpoints.songs(), endpoints.playlists(), endpoints.categories(), endpoints.albums(), endpoints.artists()])
   if (epoch !== sessionEpoch) return
   libData = {
     songs: s.status === 'fulfilled' ? s.value : [],
     playlists: p.status === 'fulfilled' ? p.value : [],
     categories: c.status === 'fulfilled' ? c.value : [],
     albums: a.status === 'fulfilled' ? a.value : [],
+    artists: ar.status === 'fulfilled' ? ar.value : [],
   }
   libLoading = false
   render()
@@ -782,6 +945,7 @@ async function renderLibrary(container) {
   }
   const tabs = [
     { id: 'songs', label: 'Músicas' },
+    { id: 'artists', label: 'Artistas' },
     { id: 'albums', label: 'Álbuns' },
     { id: 'categories', label: 'Categorias' },
     { id: 'playlists', label: 'Playlists' },
@@ -807,6 +971,13 @@ async function renderLibrary(container) {
       trackRow(s, i, { onPlay: (_song, idx) => player.playContext(libData.songs, idx) }),
     )
     page.append(el('div', { class: 'track-list' }, ...rows))
+  } else if (libTab === 'artists') {
+    if (!libData.artists || libData.artists.length === 0) {
+      wrap.append(emptyState('Nenhum artista disponível.'))
+      return
+    }
+    const coverMap = buildArtistCoverMap(libData.songs)
+    for (const artist of libData.artists) wrap.append(artistCard(artist, coverMap.get(artist.id)))
   } else if (libTab === 'albums') {
     if (libData.albums.length === 0) {
       wrap.append(emptyState('Nenhum álbum disponível.'))
@@ -863,7 +1034,7 @@ async function renderCategory(container, params) {
 
     const header = el(
       'div',
-      { class: 'detail-header horizontal' },
+      { class: 'detail-header horizontal artist-detail-header' },
       el('img', { class: 'detail-art', src: artworkUrl(cat.id, 480), alt: '', loading: 'lazy' }),
       el(
         'div',
@@ -1011,7 +1182,7 @@ async function renderPlaylist(container, params) {
 
     const header = el(
       'div',
-      { class: 'detail-header horizontal' },
+      { class: 'detail-header horizontal artist-detail-header' },
       el('img', { class: 'detail-art', src: artworkUrl(playlist.id, 320), alt: '', loading: 'lazy' }),
       el(
         'div',
@@ -1537,7 +1708,7 @@ async function renderSettings(container) {
       el('h2', {}, 'Conta'),
       el('p', { class: 'settings-text' },
         'Telefone: ',
-        el('strong', {}, phoneMask(auth.user?.phone ?? '')),
+        el('strong', {}, formatPhoneDisplay(auth.user?.phone ?? '')),
       ),
     )
     const playlistsCard = el('section', { class: 'settings-card' }, el('h2', {}, 'Playlists'))
@@ -1586,7 +1757,7 @@ async function renderSettings(container) {
     el('p', { class: 'settings-text' },
       'Conectado como ',
       el('strong', {}, auth.user?.name ?? ''),
-      ` (${auth.user?.username ? '@' + auth.user.username : (auth.user?.phone ? phoneMask(auth.user.phone) : '')})`,
+      ` (${auth.user?.username ? '@' + auth.user.username : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone) : '')})`,
     ),
     el(
       'div',
@@ -1635,13 +1806,106 @@ async function createPlaylist() {
 }
 
 let loginMode = 'client' // client, register
+let selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || 'br'
+let draftPhone = ''
+
+const LOGIN_COPY = {
+  pt: {
+    loginSubtitle: 'Entre com seu telefone para ouvir',
+    registerSubtitle: 'Crie sua conta gratuita',
+    submitLogin: 'Entrar',
+    submitRegister: 'Criar conta',
+    switchToRegister: 'Criar conta',
+    switchToLogin: 'Já tenho conta · Entrar',
+    emptyPhone: 'Informe seu telefone.',
+    invalidPhone: (c) => `Formato esperado (${c.name}): ${c.dial} ${c.placeholder}`,
+    formatHint: (c) => `Formato ${c.name} (${c.dial}): ${c.placeholder}`,
+    wait: 'Aguarde…',
+    loginErr: 'Erro ao entrar',
+    countryLabel: 'País de acesso',
+  },
+  es: {
+    loginSubtitle: 'Ingresa con tu teléfono para escuchar',
+    registerSubtitle: 'Crea tu cuenta gratuita',
+    submitLogin: 'Entrar',
+    submitRegister: 'Crear cuenta',
+    switchToRegister: 'Crear cuenta',
+    switchToLogin: 'Ya tengo cuenta · Entrar',
+    emptyPhone: 'Ingresa tu número de teléfono.',
+    invalidPhone: (c) => `Formato esperado (${c.name}): ${c.dial} ${c.placeholder}`,
+    formatHint: (c) => `Formato ${c.name} (${c.dial}): ${c.placeholder}`,
+    wait: 'Espera…',
+    loginErr: 'Error al iniciar sesión',
+    countryLabel: 'País de acceso',
+  },
+}
+
+function selectCountrySlug(code, rawPhoneOverride = null) {
+  selectedCountry = COUNTRIES[code] ? code : 'br'
+  if (rawPhoneOverride !== null) {
+    draftPhone = phoneMask(rawPhoneOverride, selectedCountry)
+  } else if (draftPhone) {
+    draftPhone = phoneMask(draftPhone, selectedCountry)
+  }
+  const targetPath = `/${selectedCountry}`
+  if (window.location.pathname !== targetPath) {
+    window.history.pushState({}, '', targetPath)
+  }
+  render()
+}
 
 function renderLogin(container) {
-  const phoneInput = el('input', { class: 'form-input', type: 'tel', inputmode: 'numeric', placeholder: 'Telefone (99) 99999-9999', autofocus: true, autocomplete: 'tel', required: true })
-  phoneInput.addEventListener('input', () => applyPhoneMask(phoneInput))
+  const slugCountry = resolveCountrySlug(window.location.pathname, window.location.hash)
+  if (slugCountry) selectedCountry = slugCountry
+  const country = COUNTRIES[selectedCountry] || COUNTRIES.br
+  const copy = LOGIN_COPY[country.lang] || LOGIN_COPY.pt
+
+  const countrySwitcher = el(
+    'div',
+    { class: 'country-switcher', role: 'group', 'aria-label': copy.countryLabel },
+    ...Object.values(COUNTRIES).map((c) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          class: `country-pill ${c.code === country.code ? 'active' : ''}`,
+          'aria-pressed': String(c.code === country.code),
+          onclick: () => selectCountrySlug(c.code),
+        },
+        `${c.name} `,
+        el('span', { class: 'country-pill-dial' }, c.dial),
+      ),
+    ),
+  )
+
+  const phoneInput = el('input', {
+    class: 'form-input phone-input-field',
+    type: 'tel',
+    inputmode: 'numeric',
+    placeholder: country.placeholder,
+    value: draftPhone ? phoneMask(draftPhone, country.code) : '',
+    autofocus: true,
+    autocomplete: 'tel-national',
+    required: true,
+  })
+  bindPhoneMask(phoneInput, () => country.code, {
+    onCountryChange: (detected, pasted) => selectCountrySlug(detected, pasted),
+  })
+  phoneInput.addEventListener('input', () => {
+    draftPhone = phoneInput.value
+  })
+
+  const phoneGroup = el(
+    'div',
+    { class: 'phone-input-group' },
+    el('span', { class: 'phone-dial-prefix', title: `${country.name} (/${country.slug})` }, country.dial),
+    phoneInput,
+  )
+  const maskHint = el('p', { class: 'phone-mask-hint' }, copy.formatHint(country))
+
   const errorEl = el('p', { class: 'login-error' })
-  const submitBtn = el('button', { class: 'login-submit', type: 'submit' }, loginMode === 'register' ? 'Criar conta' : 'Entrar')
-  const switchBtn = el('button', { class: 'login-mode-link', type: 'button', onclick: () => { loginMode = loginMode === 'client' ? 'register' : 'client'; render() } }, loginMode === 'client' ? 'Criar conta' : 'Já tenho conta · Entrar')
+  const submitBtn = el('button', { class: 'login-submit', type: 'submit' }, loginMode === 'register' ? copy.submitRegister : copy.submitLogin)
+  const switchBtn = el('button', { class: 'login-mode-link', type: 'button', onclick: () => { loginMode = loginMode === 'client' ? 'register' : 'client'; render() } }, loginMode === 'client' ? copy.switchToRegister : copy.switchToLogin)
 
   const form = el(
     'form',
@@ -1651,30 +1915,37 @@ function renderLogin(container) {
         e.preventDefault()
         errorEl.textContent = ''
         if (!phoneInput.value.trim()) {
-          errorEl.textContent = 'Informe seu telefone.'
+          errorEl.textContent = copy.emptyPhone
+          return
+        }
+        if (!isValidPhoneForCountry(phoneInput.value, country.code)) {
+          errorEl.textContent = copy.invalidPhone(country)
           return
         }
         submitBtn.disabled = true
         switchBtn.disabled = true
-        submitBtn.textContent = 'Aguarde…'
+        submitBtn.textContent = copy.wait
         try {
-          if (loginMode === 'client') await doLogin('client', phoneInput.value.trim())
+          if (loginMode === 'client') await doLogin('client', phoneInput.value.trim(), undefined, country.code)
           else if (loginMode === 'register') {
-            const user = await endpoints.register(phoneInput.value.trim())
+            const user = await endpoints.register(phoneInput.value.trim(), country.code)
             setToken(user.token)
             setAuth({ user, loading: false })
           }
+          draftPhone = ''
           if (!parseHash().path.startsWith('/song/')) navigate('/')
         } catch (err) {
-          errorEl.textContent = err instanceof Error ? err.message : 'Erro ao entrar'
+          errorEl.textContent = err instanceof Error ? err.message : copy.loginErr
         } finally {
           submitBtn.disabled = false
           switchBtn.disabled = false
-          submitBtn.textContent = loginMode === 'register' ? 'Criar conta' : 'Entrar'
+          submitBtn.textContent = loginMode === 'register' ? copy.submitRegister : copy.submitLogin
         }
       },
     },
-    phoneInput,
+    countrySwitcher,
+    phoneGroup,
+    maskHint,
     errorEl,
     submitBtn,
     switchBtn,
@@ -1693,7 +1964,7 @@ function renderLogin(container) {
           { class: 'login-brand' },
           icon('music'),
           el('h1', {}, 'Mi Ritmo'),
-          el('p', {}, loginMode === 'register' ? 'Crie sua conta gratuita' : 'Entre com seu telefone para ouvir'),
+          el('p', {}, loginMode === 'register' ? copy.registerSubtitle : copy.loginSubtitle),
         ),
         form,
       ),
@@ -1779,6 +2050,7 @@ function sidebarContent(onNavigate) {
       nav('/', 'Início', 'home'),
       nav('/search', 'Buscar', 'search'),
       nav('/library', 'Sua Biblioteca', 'library'),
+      nav('/artists', 'Artistas', 'music'),
       nav('/recommendations', 'Para você', 'heart'),
       nav('/liked', 'Curtidas', 'heart'),
       nav('/history', 'Histórico', 'clock'),
@@ -1807,7 +2079,7 @@ function sidebarContent(onNavigate) {
         { class: 'sidebar-user' },
         el('div', { class: 'sidebar-user-info' },
           el('p', { class: 'sidebar-user-name' }, auth.user?.name ?? auth.user?.username ?? ''),
-          el('p', { class: 'sidebar-user-handle' }, auth.user?.username ? `@${auth.user.username}` : (auth.user?.phone ? phoneMask(auth.user.phone) : '')),
+          el('p', { class: 'sidebar-user-handle' }, auth.user?.username ? `@${auth.user.username}` : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone) : '')),
         ),
         el('div', { style: 'display:flex;gap:4px' },
           el('button', { class: 'icon-btn', 'aria-label': 'Configurações', onclick: () => { onNavigate?.(); navigate('/settings') } }, icon('settings')),
@@ -2395,6 +2667,10 @@ document.addEventListener('keydown', (e) => {
   }
 })
 
+window.addEventListener('popstate', () => {
+  selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || 'br'
+  render()
+})
 window.addEventListener('hashchange', render)
 window.addEventListener(RERENDER_EVENT, render)
 window.addEventListener(PLAYLISTS_CHANGED_EVENT, () => {

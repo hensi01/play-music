@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 
 	"play-music/internal/model"
@@ -10,6 +11,7 @@ import (
 type loginRequest struct {
 	Username string `json:"username"`
 	Phone    string `json:"phone"`
+	Country  string `json:"country"`
 	Password string `json:"password"`
 }
 
@@ -28,8 +30,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Use o acesso de clientes com seu telefone")
 		return
 	}
-	normalized, err := phone.Normalize(req.Phone)
+	normalized, err := phone.NormalizeForCountry(req.Country, req.Phone)
 	if err != nil {
+		if errors.Is(err, phone.ErrUnsupportedCountry) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "Telefone não cadastrado")
 		return
 	}

@@ -36,11 +36,113 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+func TestNormalizeForCountry(t *testing.T) {
+	cases := []struct {
+		country string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"br", "(11) 98765-4321", "11987654321", false},
+		{"brasil", "+55 (11) 98765-4321", "11987654321", false},
+		{"/BR/", "2198765432", "2198765432", false},
+		{"mx", "55 1234 5678", "525512345678", false},
+		{"mexico", "+52 55 1234 5678", "525512345678", false},
+		{"méxico", "525512345678", "525512345678", false},
+		{"mx", "55123456789", "", true}, // 11 local digits invalid for MX
+		{"co", "300 123 4567", "573001234567", false},
+		{"colombia", "+57 300 123 4567", "573001234567", false},
+		{"colômbia", "573001234567", "573001234567", false},
+		{"co", "0001234567", "", true}, // starts with 0
+		{"", "+52 55 1234 5678", "525512345678", false},
+		{"", "+57 300 123 4567", "573001234567", false},
+		{"", "11987654321", "11987654321", false},
+		{"ar", "1122334455", "", true},
+	}
+
+	for _, c := range cases {
+		got, err := NormalizeForCountry(c.country, c.in)
+		if c.wantErr {
+			if err == nil {
+				t.Fatalf("NormalizeForCountry(%q, %q): expected error, got %q", c.country, c.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("NormalizeForCountry(%q, %q): unexpected error %v", c.country, c.in, err)
+		}
+		if got != c.want {
+			t.Fatalf("NormalizeForCountry(%q, %q) = %q, want %q", c.country, c.in, got, c.want)
+		}
+	}
+}
+
 func TestFormat(t *testing.T) {
 	if got := Format("11987654321"); got != "(11) 98765-4321" {
 		t.Fatalf("Format 11 = %q", got)
 	}
 	if got := Format("2198765432"); got != "(21) 9876-5432" {
 		t.Fatalf("Format 10 = %q", got)
+	}
+	if got := Format("525512345678"); got != "+52 55 1234 5678" {
+		t.Fatalf("Format MX = %q", got)
+	}
+	if got := Format("573001234567"); got != "+57 300 123 4567" {
+		t.Fatalf("Format CO = %q", got)
+	}
+}
+
+func TestNormalizeSongCountry(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", "all", false},
+		{"all", "all", false},
+		{"Global", "all", false},
+		{"todos", "all", false},
+		{"br", "br", false},
+		{"Brasil", "br", false},
+		{"mx", "mx", false},
+		{"México", "mx", false},
+		{"co", "co", false},
+		{"Colômbia", "co", false},
+		{"ar", "", true},
+	}
+	for _, c := range cases {
+		got, err := NormalizeSongCountry(c.in)
+		if c.wantErr {
+			if err == nil {
+				t.Fatalf("NormalizeSongCountry(%q): expected error, got %q", c.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("NormalizeSongCountry(%q): unexpected error %v", c.in, err)
+		}
+		if got != c.want {
+			t.Fatalf("NormalizeSongCountry(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestCountryOf(t *testing.T) {
+	cases := []struct {
+		phone string
+		want  string
+	}{
+		{"", ""},
+		{"11987654321", "br"},
+		{"2198765432", "br"},
+		{"525512345678", "mx"},
+		{"+52 55 1234 5678", "mx"},
+		{"573001234567", "co"},
+		{"+57 300 123 4567", "co"},
+	}
+	for _, c := range cases {
+		if got := CountryOf(c.phone); got != c.want {
+			t.Fatalf("CountryOf(%q) = %q, want %q", c.phone, got, c.want)
+		}
 	}
 }

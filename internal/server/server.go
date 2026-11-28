@@ -10,6 +10,7 @@ import (
 	"play-music/internal/artwork"
 	"play-music/internal/auth"
 	"play-music/internal/config"
+	"play-music/internal/phone"
 	"play-music/internal/scanner"
 	"play-music/internal/storage"
 	"play-music/internal/store"
@@ -139,6 +140,7 @@ func (s *Server) routes() []route {
 		{"GET /api/admin/artists", requireAdmin(s.handleArtists)},
 		{"GET /api/admin/songs", requireAdmin(s.handleAdminSongs)},
 		{"POST /api/admin/songs", requireAdmin(s.handleAdminUploadSong)},
+		{"PUT /api/admin/songs/{id}/country", requireAdmin(s.handleAdminUpdateSongCountry)},
 		{"POST /api/admin/albums/{id}/photo", requireAdmin(s.uploadPhoto(store.EntityAlbum))},
 		{"DELETE /api/admin/albums/{id}/photo", requireAdmin(s.deletePhoto(store.EntityAlbum))},
 		{"POST /api/admin/songs/{id}/photo", requireAdmin(s.uploadPhoto(store.EntitySong))},
@@ -198,6 +200,11 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
+		if !claims.IsAdmin {
+			if country := phone.CountryOf(claims.Phone); country != "" {
+				ctx = store.WithCountry(ctx, country)
+			}
+		}
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -214,6 +221,11 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
+		if !claims.IsAdmin {
+			if country := phone.CountryOf(claims.Phone); country != "" {
+				ctx = store.WithCountry(ctx, country)
+			}
+		}
 		next(w, r.WithContext(ctx))
 	}
 }

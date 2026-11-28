@@ -22,6 +22,7 @@ type Song struct {
 	PlayCount   int64     `json:"playCount"`
 	Liked       bool      `json:"liked"`
 	HasCover    bool      `json:"-"`
+	Country     string    `json:"country,omitempty"`
 	CreatedAt   time.Time `json:"createdAt,omitempty"`
 	UpdatedAt   time.Time `json:"updatedAt,omitempty"`
 }

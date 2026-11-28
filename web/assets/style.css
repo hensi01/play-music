@@ -784,10 +784,32 @@ img {
 
 .detail-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 16px;
   margin-top: 16px;
+}
+
+.artist-detail-header.horizontal {
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.artist-detail-header .detail-info {
+  flex: 1 1 260px;
+  text-align: left;
+}
+
+.artist-detail-header .detail-title {
+  font-size: clamp(26px, 3vw + 0.5rem, 44px);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.artist-detail-header .detail-actions {
+  justify-content: flex-start;
+  gap: 12px;
 }
 
 .btn-accent {
@@ -969,6 +991,86 @@ img {
 
 .form-input::placeholder {
   color: var(--faint);
+}
+
+.country-switcher {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.country-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--outline, #6d6d75);
+  background: var(--surface-3, #22222a);
+  color: var(--subtext, #b3b3b3);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.country-pill:hover {
+  color: var(--text, #fff);
+  border-color: var(--accent, #1ed760);
+}
+
+.country-pill.active {
+  background: rgba(30, 215, 96, 0.16);
+  border-color: var(--accent, #1ed760);
+  color: var(--text, #fff);
+}
+
+.country-pill-dial {
+  opacity: 0.8;
+  font-weight: 500;
+}
+
+.phone-input-group {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.phone-dial-prefix {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--surface-3, #22222a);
+  box-shadow: 0 0 0 1px var(--outline, #6d6d75);
+  color: var(--text, #fff);
+  font-size: 14px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.phone-input-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-mask-hint {
+  margin: -2px 0 0;
+  font-size: 12px;
+  color: var(--subtext, #b3b3b3);
+}
+
+.admin-phone-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-phone-fields .phone-mask-hint {
+  margin-top: -2px;
 }
 
 .login-error {

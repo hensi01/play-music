@@ -131,7 +131,7 @@ export const api = {
 
 export const endpoints = {
   me: () => api.get('/api/me'),
-  register: (phone) => api.post('/api/register', { phone }),
+  register: (phone, country = 'br') => api.post('/api/register', { phone, country }),
   recommendations: () => api.get('/api/recommendations'),
   qualifiedListen: (songId, playId) => api.post('/api/me/listens', { songId, playId }),
   settings: () => api.get('/api/settings'),
@@ -143,6 +143,8 @@ export const endpoints = {
 
   albums: () => api.get('/api/albums'),
   album: (id) => api.get(`/api/albums/${id}`),
+  artists: () => api.get('/api/artists'),
+  artist: (id) => api.get(`/api/artists/${encodeURIComponent(id)}`),
   songs: () => api.get('/api/songs'),
   song: (id) => api.get(`/api/songs/${id}`),
 
@@ -203,33 +205,228 @@ export function streamUrl(song) {
   return resolve(`/api/stream/${song.id}${qs ? `?${qs}` : ''}`)
 }
 
-// Phone mask: formats input as (99) 99999-9999 / (99) 9999-9999.
-export function phoneMask(raw) {
-  const digits = raw.replace(/\D/g, '').slice(0, 11)
-  let out = ''
-  for (let i = 0; i < digits.length; i++) {
-    if (i === 0) out += '('
-    else if (i === 2) out += ' '
-    else if (i === 6 && digits.length === 10) out += '-'
-    else if (i === 7 && digits.length > 10) out += '-'
-    out += digits[i]
-    if (i === 1) out += ')'
+export const COUNTRIES = {
+  br: {
+    code: 'br',
+    slug: 'br',
+    name: 'Brasil',
+    dial: '+55',
+    placeholder: '(11) 98765-4321',
+    maskLabel: '(99) 99999-9999',
+    minDigits: 10,
+    maxDigits: 11,
+    lang: 'pt',
+  },
+  mx: {
+    code: 'mx',
+    slug: 'mx',
+    name: 'México',
+    dial: '+52',
+    placeholder: '55 1234 5678',
+    maskLabel: '99 9999 9999',
+    minDigits: 10,
+    maxDigits: 10,
+    lang: 'es',
+  },
+  co: {
+    code: 'co',
+    slug: 'co',
+    name: 'Colômbia',
+    dial: '+57',
+    placeholder: '300 123 4567',
+    maskLabel: '999 999 9999',
+    minDigits: 10,
+    maxDigits: 10,
+    lang: 'es',
+  },
+}
+
+const COUNTRY_SLUGS = {
+  br: 'br',
+  brasil: 'br',
+  brazil: 'br',
+  mx: 'mx',
+  mexico: 'mx',
+  'méxico': 'mx',
+  co: 'co',
+  colombia: 'co',
+  'colômbia': 'co',
+}
+
+export function resolveCountrySlug(pathname = '', hash = '') {
+  const candidates = [pathname, hash.replace(/^#/, '')]
+  for (const raw of candidates) {
+    const firstSegment = decodeURIComponent(String(raw || '').split('?')[0] || '')
+      .replace(/^\/+/, '')
+      .split('/')[0]
+      ?.trim()
+      .toLowerCase()
+    if (firstSegment && COUNTRY_SLUGS[firstSegment]) {
+      return COUNTRY_SLUGS[firstSegment]
+    }
   }
-  return out
+  return null
+}
+
+export function detectExplicitCountryPrefix(raw = '') {
+  const str = String(raw || '').trim()
+  if (str.startsWith('+52')) return 'mx'
+  if (str.startsWith('+57')) return 'co'
+  if (str.startsWith('+55')) return 'br'
+  return null
+}
+
+export function detectCountryFromPhone(raw = '') {
+  const str = String(raw || '').trim()
+  const digits = str.replace(/\D/g, '')
+  if (str.startsWith('+52') || (digits.startsWith('52') && digits.length === 12)) return 'mx'
+  if (str.startsWith('+57') || (digits.startsWith('57') && digits.length === 12)) return 'co'
+  return 'br'
+}
+
+function formatBrazilLocal(digits) {
+  const d = digits.slice(0, 11)
+  if (!d) return ''
+  if (d.length <= 2) return `(${d}`
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`
+}
+
+function formatMexicoLocal(digits) {
+  const d = digits.slice(0, 10)
+  if (d.length <= 2) return d
+  if (d.length <= 6) return `${d.slice(0, 2)} ${d.slice(2)}`
+  return `${d.slice(0, 2)} ${d.slice(2, 6)} ${d.slice(6)}`
+}
+
+function formatColombiaLocal(digits) {
+  const d = digits.slice(0, 10)
+  if (d.length <= 3) return d
+  if (d.length <= 6) return `${d.slice(0, 3)} ${d.slice(3)}`
+  return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`
+}
+
+function stripCountryDial(raw, countryCode) {
+  const str = String(raw || '').trim()
+  let digits = str.replace(/\D/g, '')
+  const c = COUNTRIES[countryCode] || COUNTRIES.br
+  const dial = c.dial.slice(1)
+  if ((str.startsWith(`+${dial}`) || digits.length > c.maxDigits) && digits.startsWith(dial)) {
+    digits = digits.slice(dial.length)
+  }
+  return digits
+}
+
+// Phone mask: formats input according to country (br, mx, co) or preserves international display.
+export function phoneMask(raw, country) {
+  const str = String(raw || '')
+  const trimmed = str.trim()
+  const allDigits = str.replace(/\D/g, '')
+
+  if (!country) {
+    if (trimmed.startsWith('+52') || (allDigits.startsWith('52') && allDigits.length === 12)) {
+      const local = stripCountryDial(str, 'mx')
+      return local ? `+52 ${formatMexicoLocal(local)}` : '+52'
+    }
+    if (trimmed.startsWith('+57') || (allDigits.startsWith('57') && allDigits.length === 12)) {
+      const local = stripCountryDial(str, 'co')
+      return local ? `+57 ${formatColombiaLocal(local)}` : '+57'
+    }
+    return formatBrazilLocal(stripCountryDial(str, 'br'))
+  }
+
+  const local = stripCountryDial(str, country)
+  if (country === 'mx') return formatMexicoLocal(local)
+  if (country === 'co') return formatColombiaLocal(local)
+  return formatBrazilLocal(local)
+}
+
+export function formatPhoneDisplay(raw = '') {
+  const str = String(raw || '').trim()
+  if (!str) return ''
+  const country = detectCountryFromPhone(str)
+  const c = COUNTRIES[country] || COUNTRIES.br
+  const masked = phoneMask(str, c.code)
+  return masked ? `${c.dial} ${masked}` : str
+}
+
+export function isValidPhoneForCountry(raw = '', country = 'br') {
+  const c = COUNTRIES[country] || COUNTRIES.br
+  const local = stripCountryDial(raw, c.code)
+  return local.length >= c.minDigits && local.length <= c.maxDigits && !local.startsWith('0')
 }
 
 // applyPhoneMask remasks an input on every keystroke, keeping the caret
 // anchored to the same digit position (formatting chars shift it otherwise).
-export function applyPhoneMask(input) {
+export function applyPhoneMask(input, country = 'br') {
   const caret = input.selectionStart ?? input.value.length
-  const before = input.value.slice(0, caret).replace(/\D/g, '').length
-  input.value = phoneMask(input.value)
-  let pos = 0
-  let digits = 0
-  for (; pos < input.value.length && digits < before; pos++) {
-    if (/\d/.test(input.value[pos])) digits++
+  const before = stripCountryDial(input.value.slice(0, caret), country).length
+  const next = phoneMask(input.value, country)
+  if (input.value !== next) {
+    input.value = next
   }
-  input.setSelectionRange(pos, pos)
+  if (document.activeElement === input) {
+    let pos = 0
+    let digits = 0
+    for (; pos < input.value.length && digits < before; pos++) {
+      if (/\d/.test(input.value[pos])) digits++
+    }
+    input.setSelectionRange(pos, pos)
+  }
+}
+
+// bindPhoneMask attaches input, paste, change and smart-backspace listeners to
+// format phone numbers consistently across login, registration and admin forms.
+export function bindPhoneMask(input, getCountry, options = {}) {
+  const resolveCountry = () => (typeof getCountry === 'function' ? getCountry() : getCountry) || 'br'
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Backspace') return
+    const start = input.selectionStart ?? 0
+    const end = input.selectionEnd ?? 0
+    if (start !== end || start <= 0) return
+    if (/\d/.test(input.value[start - 1])) return
+
+    let prevDigit = start - 1
+    while (prevDigit >= 0 && !/\d/.test(input.value[prevDigit])) {
+      prevDigit--
+    }
+    if (prevDigit < 0) return
+    e.preventDefault()
+    const edited = input.value.slice(0, prevDigit) + input.value.slice(start)
+    const beforeCount = stripCountryDial(edited.slice(0, prevDigit), resolveCountry()).length
+    input.value = phoneMask(edited, resolveCountry())
+    let pos = 0
+    let seen = 0
+    for (; pos < input.value.length && seen < beforeCount; pos++) {
+      if (/\d/.test(input.value[pos])) seen++
+    }
+    input.setSelectionRange(pos, pos)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  input.addEventListener('paste', (e) => {
+    const pasted = e.clipboardData?.getData('text')
+    if (!pasted) return
+    e.preventDefault()
+    const explicit = detectExplicitCountryPrefix(pasted)
+    if (explicit && explicit !== resolveCountry() && typeof options.onCountryChange === 'function') {
+      options.onCountryChange(explicit, pasted)
+      return
+    }
+    input.value = phoneMask(pasted, resolveCountry())
+    input.setSelectionRange(input.value.length, input.value.length)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  const remask = () => applyPhoneMask(input, resolveCountry())
+  input.addEventListener('input', remask)
+  input.addEventListener('change', remask)
+
+  if (input.value) {
+    applyPhoneMask(input, resolveCountry())
+  }
 }
 
 // readAppConfig is the app config the shell inlined into index.html.

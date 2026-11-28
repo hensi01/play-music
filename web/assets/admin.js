@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, applyPhoneMask, tokenUserId, RERENDER_EVENT } from './api.js'
+import { api, endpoints, artworkUrl, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, detectCountryFromPhone, tokenUserId, RERENDER_EVENT } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtMB, pluralize } from './format.js'
 
@@ -237,7 +237,7 @@ async function renderUsers(wrap, seq) {
         { class: 'admin-row' },
         el('div', { class: 'admin-row-main' },
           el('p', { class: 'admin-row-title' }, u.name, u.isAdmin ? el('span', { class: 'badge' }, 'Admin') : null),
-          el('p', { class: 'admin-row-sub' }, u.isAdmin ? `@${u.username}` : (u.phone || '')),
+          el('p', { class: 'admin-row-sub' }, u.isAdmin ? `@${u.username}` : (u.phone ? formatPhoneDisplay(u.phone) : '')),
         ),
         el('div', { class: 'admin-row-actions' },
           el('button', { class: 'icon-btn', 'aria-label': 'Editar', onclick: () => userForm(u) }, '✎'),
@@ -252,16 +252,54 @@ async function renderUsers(wrap, seq) {
 function userForm(existing) {
   const isEdit = !!existing
   let isAdmin = !!existing?.isAdmin
+  let selectedCountry = existing && !existing.isAdmin ? detectCountryFromPhone(existing.phone) : 'br'
+  const initialCountry = COUNTRIES[selectedCountry] || COUNTRIES.br
   const nameInput = el('input', { class: 'form-input', type: 'text', placeholder: 'Nome', value: existing?.name ?? '', autocomplete: 'name' })
-  const phoneInput = el('input', { class: 'form-input', type: 'tel', inputmode: 'numeric', placeholder: 'Telefone (99) 99999-9999', value: existing && !existing.isAdmin ? existing.phone : '', autocomplete: 'tel' })
-  phoneInput.addEventListener('input', () => applyPhoneMask(phoneInput))
+  const countrySelect = el(
+    'select',
+    { class: 'form-input', 'aria-label': 'País do telefone' },
+    ...Object.values(COUNTRIES).map((c) =>
+      el('option', { value: c.code, selected: c.code === selectedCountry }, `${c.name} (${c.dial})`),
+    ),
+  )
+  const dialPrefix = el('span', { class: 'phone-dial-prefix', title: initialCountry.name }, initialCountry.dial)
+  const phoneInput = el('input', {
+    class: 'form-input phone-input-field',
+    type: 'tel',
+    inputmode: 'numeric',
+    placeholder: initialCountry.placeholder,
+    value: existing && !existing.isAdmin ? existing.phone : '',
+    autocomplete: 'tel-national',
+  })
+  const maskHint = el('p', { class: 'phone-mask-hint' }, `Máscara ${initialCountry.name} (${initialCountry.dial}): ${initialCountry.placeholder}`)
+
+  function updateCountryUI(nextCode, pastedValue = null) {
+    selectedCountry = COUNTRIES[nextCode] ? nextCode : 'br'
+    countrySelect.value = selectedCountry
+    const c = COUNTRIES[selectedCountry] || COUNTRIES.br
+    dialPrefix.textContent = c.dial
+    dialPrefix.title = c.name
+    phoneInput.placeholder = c.placeholder
+    maskHint.textContent = `Máscara ${c.name} (${c.dial}): ${c.placeholder}`
+    if (pastedValue !== null) {
+      phoneInput.value = pastedValue
+    }
+    applyPhoneMask(phoneInput, selectedCountry)
+  }
+
+  bindPhoneMask(phoneInput, () => selectedCountry, {
+    onCountryChange: (detected, pasted) => updateCountryUI(detected, pasted),
+  })
+  countrySelect.addEventListener('change', () => updateCountryUI(countrySelect.value))
+
   const usernameInput = el('input', { class: 'form-input', type: 'text', placeholder: 'Usuário', value: existing?.username ?? '', autocomplete: 'username' })
   const emailInput = el('input', { class: 'form-input', type: 'email', placeholder: 'E-mail', value: existing?.email ?? '', autocomplete: 'email' })
   const passInput = el('input', { class: 'form-input', type: 'password', placeholder: isEdit ? 'Nova senha (opcional)' : 'Senha', autocomplete: 'new-password' })
   const errorEl = el('p', { class: 'login-error' })
 
+  const phoneGroup = el('div', { class: 'phone-input-group' }, dialPrefix, phoneInput)
+  const clientFields = el('div', { class: 'admin-phone-fields' }, countrySelect, phoneGroup, maskHint)
   const adminFields = el('div', {}, usernameInput, emailInput, passInput)
-  const clientFields = el('div', {}, phoneInput)
 
   const adminBtn = el('button', { class: 'login-toggle-btn', 'aria-pressed': isAdmin ? 'true' : 'false', onclick: () => { isAdmin = true; sync() } }, 'Administrador')
   const clientBtn = el('button', { class: 'login-toggle-btn', 'aria-pressed': !isAdmin ? 'true' : 'false', onclick: () => { isAdmin = false; sync() } }, 'Cliente')
@@ -299,7 +337,17 @@ function userForm(existing) {
       payload.email = emailInput.value.trim()
       if (passInput.value) payload.password = passInput.value
     } else {
+      const c = COUNTRIES[selectedCountry] || COUNTRIES.br
+      if (!phoneInput.value.trim()) {
+        errorEl.textContent = 'Telefone é obrigatório.'
+        return
+      }
+      if (!isValidPhoneForCountry(phoneInput.value, c.code)) {
+        errorEl.textContent = `Formato inválido para ${c.name}: ${c.dial} ${c.placeholder}`
+        return
+      }
       payload.phone = phoneInput.value.trim()
+      payload.country = selectedCountry
     }
     try {
       if (isEdit) await endpoints.admin.updateUser(existing.id, payload)
