@@ -39,20 +39,20 @@ func newTestServerStore(t *testing.T) (*Server, *store.Store) {
 
 // newFullTestServer builds a Server with the real wiring (store + storage +
 // scanner) so upload happy paths can be exercised end-to-end. The database is
-// the throwaway one the other integration tests use; only the S3 settings come
-// from the app configuration, because uploads need a bucket to write to.
+// the throwaway one the other integration tests use and the bucket is an
+// in-memory fake: a test must never write to the bucket the deployed app uses,
+// because the object outlives the test row and the next production scan would
+// adopt it as a real song.
 func newFullTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
 	url := testDisposableDB(t)
-	for k, v := range dotEnv(t) {
-		if os.Getenv(k) == "" {
-			t.Setenv(k, v)
-		}
+	// Only ffmpeg is needed from the app configuration. Pulling the whole .env
+	// is what let this test write to the production bucket in the first place,
+	// so the storage settings are never loaded here.
+	if p := dotEnv(t)["ND_FFMPEGPATH"]; p != "" && os.Getenv("ND_FFMPEGPATH") == "" {
+		t.Setenv("ND_FFMPEGPATH", p)
 	}
-	cfg := config.Load()
-	if cfg.S3.Endpoint == "" || cfg.S3.AccessKey == "" || cfg.S3.SecretKey == "" {
-		t.Skip("S3/MinIO config missing — integration test skipped")
-	}
+	cfg := &config.Config{FfmpegPath: os.Getenv("ND_FFMPEGPATH")}
 	pool, err := db.Connect(context.Background(), url)
 	if err != nil {
 		t.Skipf("postgres unreachable: %v", err)
@@ -60,10 +60,16 @@ func newFullTestServer(t *testing.T) (*Server, *store.Store) {
 	}
 	t.Cleanup(pool.Close)
 	st := store.New(pool)
-	strg, err := storage.New(cfg.S3)
+	s3 := testS3Server(t, "test-bucket")
+	strg, err := storage.New(config.S3Config{
+		Endpoint:  strings.TrimPrefix(s3.URL, "http://"),
+		AccessKey: "test-access",
+		SecretKey: "test-secret",
+		Bucket:    "test-bucket",
+		Region:    "us-east-1",
+	})
 	if err != nil {
-		t.Skipf("storage init: %v", err)
-		return nil, nil
+		t.Fatalf("storage init: %v", err)
 	}
 	artSvc, err := artwork.New(cfg, st, strg, slog.Default())
 	if err != nil {
