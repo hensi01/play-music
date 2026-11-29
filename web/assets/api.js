@@ -184,11 +184,11 @@ export const endpoints = {
   registerPlay: (id) => api.post(`/api/me/history/${id}`),
 
   admin: {
-    users: () => api.get('/api/admin/users'),
+    users: (country = '') => api.get(withCountry('/api/admin/users', country)),
     createUser: (u) => api.post('/api/admin/users', u),
     updateUser: (id, u) => api.put(`/api/admin/users/${id}`, u),
     deleteUser: (id) => api.del(`/api/admin/users/${id}`),
-    categories: () => api.get('/api/admin/categories'),
+    categories: (country = '') => api.get(withCountry('/api/admin/categories', country)),
     category: (id) => api.get(`/api/admin/categories/${id}`),
     createCategory: (name) => api.post('/api/admin/categories', { name }),
     updateCategory: (id, body) => api.put(`/api/admin/categories/${id}`, body),
@@ -197,17 +197,29 @@ export const endpoints = {
     songsPage: (query) => api.get(`/api/admin/songs?${new URLSearchParams(query)}`),
     deleteSong: (id) => api.del(`/api/admin/songs/${encodeURIComponent(id)}`),
     deleteSongs: (songIds) => api.post('/api/admin/songs/bulk-delete', { songIds }),
-    artists: () => api.get('/api/admin/artists?includeEmpty=true'),
+    artists: (country = '') => api.get(withCountry('/api/admin/artists?includeEmpty=true', country)),
     deleteArtist: (id) => api.del(`/api/admin/artists/${encodeURIComponent(id)}`),
-    playlists: () => api.get('/api/admin/playlists'),
+    playlists: (country = '') => api.get(withCountry('/api/admin/playlists', country)),
     deletePlaylist: (id) => api.del(`/api/admin/playlists/${encodeURIComponent(id)}`),
     uploadSong: (fd) => apiFetch('/api/admin/songs', { method: 'POST', body: fd }),
     updateSongCountries: (id, countries, global) => api.put(`/api/admin/songs/${encodeURIComponent(id)}/country`, { countries, global }),
+    ads: (country) => api.get(withCountry('/api/admin/ads', country)),
+    saveAds: (country, config) => api.put(withCountry('/api/admin/ads', country), config),
+    notifications: (country = '') => api.get(withCountry('/api/admin/notifications', country)),
+    createNotification: (campaign) => api.post('/api/admin/notifications', campaign),
+    cancelNotification: (id) => api.del(`/api/admin/notifications/${encodeURIComponent(id)}`),
     uploadSongPhoto: (id, file) => api.upload(`/api/admin/songs/${id}/photo`, file),
     deleteSongPhoto: (id) => api.del(`/api/admin/songs/${id}/photo`),
     uploadCategoryPhoto: (id, file) => api.upload(`/api/admin/categories/${id}/photo`, file),
     deleteCategoryPhoto: (id) => api.del(`/api/admin/categories/${id}/photo`),
   },
+}
+
+// withCountry appends the admin country filter to a path. An empty country
+// means "every country" and is left out so the listing keeps its default.
+export function withCountry(path, country) {
+  if (!country) return path
+  return path + (path.includes('?') ? '&' : '?') + 'country=' + encodeURIComponent(country)
 }
 
 export function artworkUrl(id, size = 300) {

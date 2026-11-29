@@ -95,8 +95,13 @@ func (s *Store) GetUser(ctx context.Context, id string) (*model.User, error) {
 	return u, err
 }
 
-func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+userCols+" FROM users ORDER BY is_admin DESC, name")
+// ListUsers returns every account, or only the ones of one catalog. country ""
+// means every country. Admin accounts have no country, so they stay listed in
+// every view: hiding them would make the account list look empty by accident.
+func (s *Store) ListUsers(ctx context.Context, country string) ([]model.User, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+userCols+` FROM users
+		WHERE $1 = '' OR is_admin OR country_code = $1
+		ORDER BY is_admin DESC, name`, country)
 	if err != nil {
 		return nil, err
 	}

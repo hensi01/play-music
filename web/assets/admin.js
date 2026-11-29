@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, detectCountryFromPhone, tokenUserId, RERENDER_EVENT, PLAYLISTS_CHANGED_EVENT } from './api.js'
+import { api, endpoints, artworkUrl, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, detectCountryFromPhone, tokenUserId, withCountry, RERENDER_EVENT, PLAYLISTS_CHANGED_EVENT } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtMB, pluralize } from './format.js'
 
@@ -14,6 +14,44 @@ let adminRefreshSeq = 0
 let adSaving = false
 let adSavePending = null
 
+// Country filter of each admin section, keyed by tab. The listings use ""
+// (every country); ads always target exactly one country, notifications can
+// target all of them. The choice survives a tab switch.
+const ALL_COUNTRIES = 'all'
+const adminCountry = {
+  users: '',
+  categories: '',
+  songs: '',
+  artists: '',
+  playlists: '',
+  notifications: ALL_COUNTRIES,
+  ads: 'br',
+}
+
+// countryFilterSelect is the country drop-down every admin section carries.
+// `allLabel` adds the "every country" choice used by the listings and by
+// notifications; without it the select forces one catalog (ads).
+function countryFilterSelect(tab, { allLabel = 'Todos os países', pinned, onchange } = {}) {
+  const options = Object.values(COUNTRIES).map((c) => el('option', { value: c.code }, `${c.name} (${c.dial})`))
+  if (allLabel) options.unshift(el('option', { value: ALL_COUNTRIES }, allLabel))
+  const select = el('select', { class: 'form-input admin-country-filter', 'aria-label': 'Filtrar por país' }, ...options)
+  select.value = pinned ?? adminCountry[tab]
+  if (!select.value) select.value = allLabel ? ALL_COUNTRIES : 'br'
+  select.addEventListener('change', () => {
+    if (pinned === undefined) adminCountry[tab] = select.value
+    if (onchange) onchange(select.value)
+    else refreshApp()
+  })
+  return select
+}
+
+// listingCountry turns the select value into the API parameter: "all" means
+// "do not filter", so it is sent as an empty string.
+function listingCountry(tab) {
+  const value = adminCountry[tab]
+  return value === ALL_COUNTRIES ? '' : value
+}
+
 function isAdminRefreshCurrent(seq) {
   return seq === adminRefreshSeq
 }
@@ -21,7 +59,7 @@ function isAdminRefreshCurrent(seq) {
 export function renderAdmin() {
   const page = document.createElement('div')
   page.className = 'page-padding'
-  const songsView = { page: 1, sort: 'createdAt', order: 'desc', selected: new Map(), deleting: false, message: '' }
+  const songsView = { page: 1, sort: 'createdAt', order: 'desc', country: '', selected: new Map(), deleting: false, message: '' }
   const deleteViews = {
     artists: { pendingId: null, error: '' },
     playlists: { pendingId: null, error: '' },
@@ -71,8 +109,24 @@ async function renderAds(wrap, seq) {
   wrap.className = 'admin-section admin-ads'
   if (adSavePending) { try { await adSavePending } catch { /* show current saved configuration */ } }
   if (!isAdminRefreshCurrent(seq)) return
+  // Ads are configured one country at a time: the player only downloads the
+  // catalog of its own country, so a shared list would leak the wrong creatives.
+  const country = adminCountry.ads
+  // Ads are never "all countries": switching the select must persist the new
+  // choice, so it writes adminCountry.ads itself instead of relying on the
+  // generic listing behaviour.
+  const countrySelect = countryFilterSelect('ads', {
+    allLabel: null,
+    pinned: country,
+    onchange: (value) => { adminCountry.ads = value; refreshApp() },
+  })
   let config
-  try { config = await api.get('/api/admin/ads') } catch (err) { if (isAdminRefreshCurrent(seq)) wrap.textContent = err.message; return }
+  try {
+    config = await endpoints.admin.ads(country)
+  } catch (err) {
+    if (isAdminRefreshCurrent(seq)) wrap.append(countrySelect, el('p', { role: 'alert' }, err.message))
+    return
+  }
   if (!isAdminRefreshCurrent(seq)) return
   let editing = -1
   const status = el('p', { role: 'status' })
@@ -85,9 +139,9 @@ async function renderAds(wrap, seq) {
   const save = async () => {
     if (adSaving) throw new Error('Aguarde a gravação anterior terminar.')
     adSaving = true
-    const controls = [...wrap.querySelectorAll('button, input, textarea')]
+    const controls = [...wrap.querySelectorAll('button, input, textarea, select')]
     controls.forEach((control) => { control.disabled = true })
-    try { config.frequency = Number(frequency.value); adSavePending = api.put('/api/admin/ads', config); await adSavePending }
+    try { config.frequency = Number(frequency.value); adSavePending = endpoints.admin.saveAds(country, config); await adSavePending }
     finally { adSavePending = null; adSaving = false; controls.forEach((control) => { control.disabled = false }) }
   }
   const reset = () => { editing = -1; name.value = ''; embed.value = ''; duration.value = '30'; active.checked = true; submit.textContent = 'Adicionar anúncio' }
@@ -108,7 +162,15 @@ async function renderAds(wrap, seq) {
     try { await save(); reset(); draw(); status.textContent = 'Anúncio salvo.' } catch (err) { config.ads = previous; status.textContent = err.message }
   } }, 'Adicionar anúncio')
   const saveFrequency = el('button', { class: 'btn-secondary', onclick: async () => { try { await save(); status.textContent = 'Frequência salva.' } catch (err) { status.textContent = err.message } } }, 'Salvar frequência')
-  wrap.append(el('h2', {}, 'Anúncios entre músicas'), el('p', {}, 'Quantidade de músicas entre anúncios:'), frequency, saveFrequency, list, el('h3', {}, 'Adicionar ou editar anúncio'), name, embed, el('p', {}, 'Duração em segundos:'), duration, el('label', {}, active, ' Ativo'), submit, status)
+  const countryName = COUNTRIES[country]?.name ?? country
+  wrap.append(
+    el('h2', {}, 'Anúncios entre músicas'),
+    el('p', { class: 'settings-text' }, 'Cada país tem sua própria lista de anúncios.'),
+    el('label', { class: 'settings-text' }, 'País', countrySelect),
+    el('p', {}, `Quantidade de músicas entre anúncios (${countryName}):`), frequency, saveFrequency,
+    list,
+    el('h3', {}, `Adicionar ou editar anúncio (${countryName})`), name, embed, el('p', {}, 'Duração em segundos:'), duration, el('label', {}, active, ' Ativo'), submit, status,
+  )
   draw()
 }
 
@@ -171,18 +233,24 @@ function renderNotifications(wrap) {
   const repeat = el('input', { class: 'form-input', type: 'number', min: '1', max: '8760', step: '1', placeholder: 'Repetir a cada quantas horas? (opcional)', 'aria-label': 'Intervalo de repetição em horas' })
   const status = el('p', { role: 'status' })
   const list = el('div', { class: 'admin-table' })
+  // The filter narrows the history; the target is who receives the next send.
+  // Changing the filter reloads only the list, so an unsent form survives.
+  const filter = countryFilterSelect('notifications', { onchange: () => { void load() } })
+  const target = countryFilterSelect('notifications', { allLabel: 'Todos os países', pinned: notificationTarget(), onchange: (value) => notificationTarget(value) })
+  target.setAttribute('aria-label', 'País que recebe a notificação')
   const configStatus = el('p', { class: 'settings-text' }, 'Verificando serviço de notificações…')
   endpoints.pushConfig().then(config => { configStatus.textContent = config.enabled ? 'Serviço de notificações configurado.' : 'Serviço indisponível: configure o relay no servidor.' }).catch(() => { configStatus.textContent = 'Não foi possível verificar o serviço.' })
   const button = el('button', { class: 'btn-accent', type: 'submit' }, 'Programar notificação')
   async function load() {
     try {
-      const campaigns = await api.get('/api/admin/notifications')
+      const campaigns = await api.get(withCountry('/api/admin/notifications', listingCountry('notifications')))
       list.innerHTML = ''
       const labels = { pending: 'Agendada', sending: 'Processando', completed: 'Enfileirada', partial: 'Parcial', unknown: 'Resultado incerto', cancelled: 'Cancelada' }
       for (const item of campaigns) {
+        const audience = item.country === ALL_COUNTRIES ? 'Todos os países' : (COUNTRIES[item.country]?.name ?? item.country)
         const row = el('div', { class: 'admin-row' }, el('div', { class: 'admin-row-main' },
           el('p', { class: 'admin-row-title' }, item.title),
-          el('p', { class: 'admin-row-sub' }, `${new Date(item.scheduledAt).toLocaleString()} · ${labels[item.status] || item.status} · ${item.queued}/${item.selected} enfileiradas${item.repeatHours ? ` · Repete a cada ${item.repeatHours} h` : ''}`),
+          el('p', { class: 'admin-row-sub' }, `${audience} · ${new Date(item.scheduledAt).toLocaleString()} · ${labels[item.status] || item.status} · ${item.queued}/${item.selected} enfileiradas${item.repeatHours ? ` · Repete a cada ${item.repeatHours} h` : ''}`),
           item.detail ? el('p', { class: 'admin-row-sub' }, item.detail) : null))
         if (item.status === 'pending' || (item.status === 'sending' && item.repeatHours)) row.append(el('button', { class: 'btn-secondary', type: 'button', onclick: async () => {
           if (!confirm(item.repeatHours ? 'Interromper os próximos envios desta notificação?' : 'Cancelar esta notificação agendada?')) return
@@ -202,18 +270,32 @@ function renderNotifications(wrap) {
     const repeatHours = repeat.value === '' ? 0 : Number(repeat.value)
     if (!Number.isInteger(repeatHours) || repeatHours < 0 || repeatHours > 8760 || (repeat.value !== '' && repeatHours === 0)) { status.textContent = 'Informe um intervalo inteiro entre 1 e 8760 horas.'; return }
     if (button.disabled) return
+    const audience = target.value === ALL_COUNTRIES ? 'todos os países' : (COUNTRIES[target.value]?.name ?? target.value)
     const confirmation = date.value ? `Programar envio para ${scheduledAt.toLocaleString()}?` : 'Enviar notificação agora?'
-    if (!confirm(confirmation + (repeatHours ? ` A notificação será repetida a cada ${repeatHours} hora(s) até ser interrompida.` : ''))) return
+    if (!confirm(`${confirmation} Destino: ${audience}.` + (repeatHours ? ` A notificação será repetida a cada ${repeatHours} hora(s) até ser interrompida.` : ''))) return
     button.disabled = true
     try {
-      await api.post('/api/admin/notifications', { title: title.value.trim(), body: body.value.trim(), url: link.value.trim(), scheduledAt: scheduledAt.toISOString(), repeatHours })
+      await api.post('/api/admin/notifications', { title: title.value.trim(), body: body.value.trim(), url: link.value.trim(), country: target.value, scheduledAt: scheduledAt.toISOString(), repeatHours })
       status.textContent = 'Notificação registrada. Acompanhe o processamento no histórico; o enfileiramento não confirma a exibição no dispositivo.'
-      form.reset(); await load()
+      // form.reset() would send the target select back to "every country" and
+      // then the next send would silently go somewhere else than the admin
+      // picked, so restore the remembered audience.
+      form.reset()
+      target.value = notificationTarget()
+      await load()
     } catch (err) { status.textContent = err.message }
     finally { button.disabled = false }
-  } }, el('h2', {}, 'Avisos e promoções'), el('p', { class: 'settings-text' }, 'Escolha a data e a hora local. Deixe em branco para enviar agora.'), title, body, link, date, el('label', { class: 'settings-text' }, 'Repetição em horas (opcional)', repeat), el('p', { class: 'settings-text' }, 'A repetição começa após cada envio concluído e pode ser interrompida no histórico.'), button, status)
-  wrap.append(configStatus, form, el('h2', {}, 'Histórico e agendamentos'), list)
+  } }, el('h2', {}, 'Avisos e promoções'), el('p', { class: 'settings-text' }, 'Escolha a data e a hora local. Deixe em branco para enviar agora.'), title, body, link, el('label', { class: 'settings-text' }, 'País que recebe', target), date, el('label', { class: 'settings-text' }, 'Repetição em horas (opcional)', repeat), el('p', { class: 'settings-text' }, 'A repetição começa após cada envio concluído e pode ser interrompida no histórico.'), button, status)
+  wrap.append(configStatus, form, el('h2', {}, 'Histórico e agendamentos'), el('label', { class: 'settings-text' }, 'Filtrar histórico por país', filter), list)
   void load()
+}
+
+// notificationTarget is the audience of the next campaign. It is remembered
+// across renders so an admin sending to Mexico does not have to reselect it.
+let notificationAudience = ALL_COUNTRIES
+function notificationTarget(next) {
+  if (next !== undefined) notificationAudience = next
+  return notificationAudience
 }
 
 function refreshApp() {
@@ -221,9 +303,10 @@ function refreshApp() {
 }
 
 async function renderUsers(wrap, seq) {
+  const country = listingCountry('users')
   const [users, categories] = await Promise.all([
-    endpoints.admin.users().catch(() => []),
-    endpoints.admin.categories().catch(() => []),
+    endpoints.admin.users(country).catch(() => []),
+    endpoints.admin.categories(country).catch(() => []),
   ])
   if (!isAdminRefreshCurrent(seq)) return
   adminState.categories = categories
@@ -232,6 +315,7 @@ async function renderUsers(wrap, seq) {
     el(
       'div',
       { class: 'admin-toolbar' },
+      countryFilterSelect('users'),
       el('button', { class: 'btn-accent', onclick: () => userForm() }, 'Novo usuário'),
     ),
   )
@@ -434,12 +518,14 @@ function newCategoryForm() {
 }
 
 async function renderCategories(wrap, seq) {
-  const categories = await endpoints.admin.categories().catch(() => [])
+  const country = listingCountry('categories')
+  const categories = await endpoints.admin.categories(country).catch(() => [])
   if (!isAdminRefreshCurrent(seq)) return
   adminState.categories = categories
 
   wrap.append(
     el('div', { class: 'admin-toolbar' },
+      countryFilterSelect('categories'),
       el('button', { class: 'btn-accent', onclick: newCategoryForm }, 'Nova categoria'),
     ),
   )
@@ -591,13 +677,14 @@ async function deleteCategory(c) {
 
 async function renderCatalogList(wrap, seq, tab, view, refresh) {
   const isArtist = tab === 'artists'
+  const country = listingCountry(tab)
   if (view.error) wrap.append(el('p', { role: 'alert' }, view.error))
   let items
   try {
-    items = await endpoints.admin[tab]()
+    items = await endpoints.admin[tab](country)
   } catch (err) {
     if (isAdminRefreshCurrent(seq)) {
-      wrap.append(el('p', { role: 'alert' }, err.message), el('button', { class: 'btn-secondary', onclick: refresh }, 'Tentar novamente'))
+      wrap.append(countryFilterSelect(tab), el('p', { role: 'alert' }, err.message), el('button', { class: 'btn-secondary', onclick: refresh }, 'Tentar novamente'))
     }
     return
   }
@@ -620,7 +707,7 @@ async function renderCatalogList(wrap, seq, tab, view, refresh) {
       button,
     ))
   }
-  wrap.append(table)
+  wrap.append(el('div', { class: 'admin-toolbar' }, countryFilterSelect(tab)), table)
 
   async function remove(item, button) {
     if (view.pendingId !== null) return
@@ -649,12 +736,18 @@ const SONG_SELECTION_LIMIT = 100
 const songDateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 
 async function renderSongs(wrap, seq, view, refresh) {
+  const country = listingCountry('songs')
+  // A different country is a different list: go back to the first page and drop
+  // the selection, or a bulk delete could hit songs that are no longer visible.
+  if (view.country !== country) Object.assign(view, { country, page: 1, selected: new Map() })
   let data
   try {
-    data = await endpoints.admin.songsPage({ page: view.page, sort: view.sort, order: view.order })
+    const query = { page: view.page, sort: view.sort, order: view.order }
+    if (country) query.country = country
+    data = await endpoints.admin.songsPage(query)
   } catch (err) {
     if (isAdminRefreshCurrent(seq)) {
-      wrap.append(el('p', { role: 'alert' }, err.message), el('button', { class: 'btn-secondary', onclick: refresh }, 'Tentar novamente'))
+      wrap.append(countryFilterSelect('songs'), el('p', { role: 'alert' }, err.message), el('button', { class: 'btn-secondary', onclick: refresh }, 'Tentar novamente'))
     }
     return
   }
@@ -686,6 +779,7 @@ async function renderSongs(wrap, seq, view, refresh) {
 
   wrap.append(
     el('div', { class: 'admin-toolbar' },
+      countryFilterSelect('songs'),
       el('button', { class: 'btn-accent', onclick: uploadForm }, 'Enviar música'),
       el('button', { class: 'btn-secondary', onclick: uploadFolderForm }, 'Enviar pasta'),
       sort,

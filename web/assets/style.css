@@ -1981,6 +1981,10 @@ select:disabled { cursor: not-allowed; opacity: 0.6; }
 
 .admin-toolbar { display: flex; gap: 8px; margin: 12px 0; }
 .admin-toolbar > select { width: auto; max-width: 100%; }
+/* The country filter is the first control of every listing. It keeps a stable
+   width so switching tabs does not shift the buttons after it. */
+.admin-country-filter { flex: 0 0 auto; min-width: 150px; }
+.admin-section > .admin-country-filter { display: block; width: auto; margin: 12px 0; }
 .admin-song-selection, .admin-pagination { flex-wrap: wrap; align-items: center; }
 .admin-song-selection label { display: flex; align-items: center; gap: 8px; }
 .admin-song-status { overflow-wrap: anywhere; }

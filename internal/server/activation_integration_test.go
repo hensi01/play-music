@@ -14,25 +14,19 @@ import (
 
 	"play-music/internal/auth"
 	"play-music/internal/config"
-	"play-music/internal/db"
 	"play-music/internal/model"
 	"play-music/internal/store"
 )
 
 func TestActivationAfterTenDifferentSongsPostgres(t *testing.T) {
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, testDisposableDB(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := testSchemaPool(t, "activation")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := db.Migrate(ctx, pool, logger); err != nil {
-		t.Fatal(err)
-	}
 	client, other := store.NewID(), store.NewID()
 	phone := "11987650001"
-	if _, err := pool.Exec(ctx, "INSERT INTO users(id,password_hash,phone) VALUES($1,'',$3),($2,'',NULL)", client, other, phone); err != nil {
+	// Login resolves the account by (country, phone), so the fixture has to
+	// carry the country the login request will infer from the number.
+	if _, err := pool.Exec(ctx, "INSERT INTO users(id,password_hash,phone,country_code) VALUES($1,'',$3,'br'),($2,'',NULL,'')", client, other, phone); err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Exec(ctx, "DELETE FROM users WHERE id IN ($1,$2)", client, other)

@@ -410,6 +410,16 @@
           },
           "detail": {
             "type": "string"
+          },
+          "country": {
+            "type": "string",
+            "enum": [
+              "all",
+              "br",
+              "mx",
+              "co"
+            ],
+            "description": "Catálogo que recebe a notificação. `all` alcança todos."
           }
         }
       },
@@ -1028,6 +1038,17 @@
                   },
                   "scheduledAt": {
                     "type": "string"
+                  },
+                  "country": {
+                    "type": "string",
+                    "enum": [
+                      "all",
+                      "br",
+                      "mx",
+                      "co"
+                    ],
+                    "default": "all",
+                    "description": "Catálogo que recebe a notificação."
                   }
                 },
                 "required": [
@@ -1079,7 +1100,23 @@
           }
         ],
         "operationId": "get_api_admin_notifications",
-        "description": "Gerenciar notificações."
+        "description": "Gerenciar notificações.",
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Filtra a listagem pelo catálogo do país. `all` lista apenas o que é global; omitido lista todos.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/admin/notifications/{id}": {
@@ -2640,7 +2677,23 @@
           }
         ],
         "operationId": "get_api_admin_users",
-        "description": "Administrar usuários."
+        "description": "Administrar usuários.",
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Filtra pelo país da conta. Contas administrativas não têm país e aparecem em todas as listas; omitido (ou `all`) lista todas.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "summary": "Administrar usuários",
@@ -2873,7 +2926,23 @@
           }
         ],
         "operationId": "get_api_admin_categories",
-        "description": "Administrar categorias."
+        "description": "Administrar categorias.",
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Filtra a listagem pelo catálogo do país. `all` lista apenas o que é global; omitido lista todos.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "summary": "Administrar categorias",
@@ -3182,6 +3251,20 @@
               "type": "boolean",
               "default": false
             }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Filtra a listagem pelo catálogo do país. `all` lista apenas o que é global; omitido lista todos.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "br",
+                "mx",
+                "co"
+              ]
+            }
           }
         ],
         "description": "Listar artistas para administração."
@@ -3311,7 +3394,8 @@
                 "mx",
                 "co"
               ]
-            }
+            },
+            "description": "Filtra a listagem pelo catálogo do país. `all` lista apenas o que é global; omitido lista todos."
           }
         ]
       },
@@ -3556,7 +3640,23 @@
           "403": {
             "description": "Sem permissão"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Filtra a listagem pelo catálogo do país. `all` lista apenas o que é global; omitido lista todos.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/admin/playlists/{id}": {
@@ -4315,7 +4415,35 @@
           "403": {
             "description": "Sem permissão"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "X-Country",
+            "in": "header",
+            "description": "País do visitante. Clientes autenticados usam o país da conta e não podem trocar; sem país o padrão é `br`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "description": "País do visitante, equivalente a `X-Country` para quem não está autenticado. Ignorado quando há sessão.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/admin/ads": {
@@ -4380,6 +4508,15 @@
                           }
                         }
                       }
+                    },
+                    "country": {
+                      "type": "string",
+                      "enum": [
+                        "br",
+                        "mx",
+                        "co"
+                      ],
+                      "description": "Catálogo desta configuração."
                     }
                   }
                 }
@@ -4395,7 +4532,23 @@
           "403": {
             "description": "Sem permissão"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "País cuja configuração de anúncios é lida ou gravada. Precisa ser exatamente um país (`br`, `mx`, `co`); anúncios nunca são globais. Omitido usa `br`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "br",
+                "mx",
+                "co"
+              ],
+              "default": "br"
+            }
+          }
+        ]
       },
       "put": {
         "summary": "Atualizar anúncios",
@@ -4458,6 +4611,15 @@
                           }
                         }
                       }
+                    },
+                    "country": {
+                      "type": "string",
+                      "enum": [
+                        "br",
+                        "mx",
+                        "co"
+                      ],
+                      "description": "Catálogo desta configuração."
                     }
                   }
                 }
@@ -4525,7 +4687,23 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "País cuja configuração de anúncios é lida ou gravada. Precisa ser exatamente um país (`br`, `mx`, `co`); anúncios nunca são globais. Omitido usa `br`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "br",
+                "mx",
+                "co"
+              ],
+              "default": "br"
+            }
+          }
+        ]
       }
     },
     "/api/me/downloads": {

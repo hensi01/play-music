@@ -152,6 +152,7 @@ type PushCampaign struct {
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
 	URL         string    `json:"url"`
+	Country     string    `json:"country"`
 	ScheduledAt time.Time `json:"scheduledAt"`
 	Status      string    `json:"status"`
 	Selected    int       `json:"selected"`
@@ -167,5 +168,6 @@ type Notification struct {
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
 	URL         string    `json:"url"`
+	Country     string    `json:"country"`
 	PublishedAt time.Time `json:"publishedAt"`
 }

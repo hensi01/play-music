@@ -2,11 +2,19 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+
+	"play-music/internal/phone"
+	"play-music/internal/store"
 )
+
+// errAdsNeedCountry rejects "every country" on the admin ad endpoints: there is
+// one configuration per country, so the caller must name exactly one.
+var errAdsNeedCountry = errors.New("informe o país dos anúncios")
 
 // adHost is the only origin an ad embed may come from: the partner serves the
 // embeds, so this is an external contract, not our routing.
@@ -53,13 +61,48 @@ func validateAds(c *adConfig) bool {
 	return true
 }
 
-// adsSettingKey is the settings row the ad configuration lives in. The reader
-// and the writer must name the same row; nothing checks that they do.
-const adsSettingKey = "ads_config"
+// adsSettingKey is the settings row one country's ad configuration lives in.
+// Each country has its own row, so editing Brazil never changes Mexico.
+func adsSettingKey(country string) string {
+	return "ads_config_" + country
+}
 
-func (s *Server) readAds(r *http.Request) (adConfig, error) {
+// adCountry resolves the country an ad request belongs to. Admin calls name it
+// explicitly through ?country=. Player calls inherit the catalog country the
+// auth middleware already resolved, which locks a signed-in client to their own
+// account country; a guest without a country falls back to the default.
+func adCountry(r *http.Request, admin bool) (string, error) {
+	raw := ""
+	if admin {
+		raw = strings.TrimSpace(r.URL.Query().Get("country"))
+	} else {
+		raw = store.CountryFromContext(r.Context())
+		if raw == "" {
+			raw = strings.TrimSpace(r.URL.Query().Get("country"))
+		}
+	}
+	if raw == "" {
+		return phone.DefaultCountry, nil
+	}
+	normalized, err := phone.NormalizeSongCountry(raw)
+	if err != nil {
+		return "", err
+	}
+	if normalized == "all" {
+		// Ads are always per country: there is no shared creative list. Accept
+		// "all" from the player (it means "nothing in particular") but never
+		// let an admin edit Brazil by asking for every country.
+		if admin {
+			return "", errAdsNeedCountry
+		}
+		return phone.DefaultCountry, nil
+	}
+	return normalized, nil
+}
+
+func (s *Server) readAds(r *http.Request, country string) (adConfig, error) {
 	c := adConfig{Frequency: 1, Ads: []adEntry{}}
-	raw, ok, err := s.store.GetSetting(r.Context(), adsSettingKey)
+	raw, ok, err := s.store.GetSetting(r.Context(), adsSettingKey(country))
 	if err != nil || !ok {
 		return c, err
 	}
@@ -67,18 +110,35 @@ func (s *Server) readAds(r *http.Request) (adConfig, error) {
 	return c, err
 }
 
+// handleAdminAds returns the ad configuration of one country. The response
+// echoes the country so the admin screen can show which catalog it is editing.
 func (s *Server) handleAdminAds(w http.ResponseWriter, r *http.Request) {
-	c, err := s.readAds(r)
+	country, err := adCountry(r, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	c, err := s.readAds(r, country)
 	if err != nil {
 		handleStoreError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, http.StatusOK, c)
+	writeJSON(w, http.StatusOK, struct {
+		adConfig
+		Country string `json:"country"`
+	}{adConfig: c, Country: country})
 }
 
+// handleAds serves the active ads of the listener's own catalog. Guests carry
+// the country through X-Country; signed-in clients inherit the account country.
 func (s *Server) handleAds(w http.ResponseWriter, r *http.Request) {
-	c, err := s.readAds(r)
+	country, err := adCountry(r, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	c, err := s.readAds(r, country)
 	if err != nil {
 		handleStoreError(w, err)
 		return
@@ -95,6 +155,11 @@ func (s *Server) handleAds(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveAds(w http.ResponseWriter, r *http.Request) {
+	country, err := adCountry(r, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var c adConfig
 	if !decodeJSON(w, r, &c) {
 		return
@@ -104,9 +169,13 @@ func (s *Server) handleSaveAds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, _ := json.Marshal(c)
-	if err := s.store.SetSetting(r.Context(), adsSettingKey, string(b)); err != nil {
+	if err := s.store.SetSetting(r.Context(), adsSettingKey(country), string(b)); err != nil {
 		handleStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c)
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, struct {
+		adConfig
+		Country string `json:"country"`
+	}{adConfig: c, Country: country})
 }

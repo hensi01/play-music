@@ -54,7 +54,7 @@ func (s *Server) runPushCampaign(ctx context.Context) {
 	defer cancel()
 
 	msg := pushMessage{Title: campaign.Title, Body: campaign.Body, URL: campaign.URL}
-	selected, queued, err := s.sendCampaign(work, campaign.ID, msg)
+	selected, queued, err := s.sendCampaign(work, campaign.ID, campaign.Country, msg)
 	if err == nil {
 		s.finishCampaign(ctx, campaign.ID, store.CampaignCompleted, selected, queued, "")
 		return
@@ -72,12 +72,12 @@ func (s *Server) runPushCampaign(ctx context.Context) {
 	s.finishCampaign(ctx, campaign.ID, store.CampaignUnknown, selected, queued, "Não foi possível selecionar os destinatários")
 }
 
-func (s *Server) sendCampaign(ctx context.Context, campaignID string, msg pushMessage) (selected, queued int, err error) {
+func (s *Server) sendCampaign(ctx context.Context, campaignID, country string, msg pushMessage) (selected, queued int, err error) {
 	payload, err := msg.payload()
 	if err != nil {
 		return 0, 0, err
 	}
-	ids, err := s.store.ActivePushRelayIDs(ctx)
+	ids, err := s.store.ActivePushRelayIDs(ctx, country)
 	if err != nil {
 		return 0, 0, err
 	}

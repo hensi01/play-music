@@ -54,12 +54,19 @@ type AdminPlaylist struct {
 	SongCount int    `json:"songCount"`
 }
 
+// ListAdminPlaylists lists every playlist, or only those that hold at least one
+// song available in the requested catalog. The country comes from the request
+// context (store.WithCountry), like every other catalogue query.
 func (s *Store) ListAdminPlaylists(ctx context.Context) ([]AdminPlaylist, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id, p.name, COALESCE(NULLIF(u.name, ''), NULLIF(u.username, ''), p.owner),
-		       (SELECT count(*) FROM playlist_tracks pt WHERE pt.playlist_id=p.id)
+		       (SELECT count(*) FROM playlist_tracks pt JOIN songs s ON s.id=pt.song_id
+		        WHERE pt.playlist_id=p.id AND `+songCountryClause("$1")+`)
 		FROM playlists p LEFT JOIN users u ON u.id=p.user_id
-		ORDER BY p.name COLLATE "C", p.id`)
+		WHERE $1 = '' OR EXISTS (
+			SELECT 1 FROM playlist_tracks pt JOIN songs s ON s.id=pt.song_id
+			WHERE pt.playlist_id=p.id AND `+songCountryClause("$1")+`)
+		ORDER BY p.name COLLATE "C", p.id`, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

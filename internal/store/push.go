@@ -232,10 +232,22 @@ func (s *Store) DeleteUserWithPushSubscriptions(ctx context.Context, userID stri
 }
 
 // ActivePushRelayIDs returns the relay ids of every active subscription of a
-// known user, ordered so the batching is deterministic.
-func (s *Store) ActivePushRelayIDs(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx,
-		"SELECT relay_id FROM push_subscriptions WHERE user_id IS NOT NULL AND active ORDER BY relay_id")
+// known user, ordered so the batching is deterministic. country restricts the
+// audience to the accounts of one catalog; "" and "all" mean every country.
+func (s *Store) ActivePushRelayIDs(ctx context.Context, country string) ([]string, error) {
+	if country == "all" {
+		country = ""
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.relay_id FROM push_subscriptions p
+		WHERE p.user_id IS NOT NULL AND p.active AND (
+			$1 = '' OR EXISTS (
+				SELECT 1 FROM push_subscription_users u
+				JOIN users us ON us.id = u.user_id
+				WHERE u.endpoint = p.endpoint AND us.country_code = $1
+			)
+		)
+		ORDER BY p.relay_id`, country)
 	if err != nil {
 		return nil, err
 	}
@@ -276,11 +288,11 @@ func (s *Store) DeleteInactivePushSubscription(ctx context.Context, endpoint str
 }
 
 const pushCampaignCols = `
-	id, title, body, url, scheduled_at, status, selected, queued, detail, repeat_hours`
+	id, title, body, url, country, scheduled_at, status, selected, queued, detail, repeat_hours`
 
 func scanPushCampaign(row scanner) (*model.PushCampaign, error) {
 	var c model.PushCampaign
-	err := row.Scan(&c.ID, &c.Title, &c.Body, &c.URL, &c.ScheduledAt,
+	err := row.Scan(&c.ID, &c.Title, &c.Body, &c.URL, &c.Country, &c.ScheduledAt,
 		&c.Status, &c.Selected, &c.Queued, &c.Detail, &c.RepeatHours)
 	if err != nil {
 		return nil, err
@@ -292,21 +304,26 @@ func (s *Store) CreatePushCampaign(ctx context.Context, c *model.PushCampaign, c
 	// The status is the store's to decide: a new campaign is pending, whatever
 	// the caller left in the struct.
 	c.Status = CampaignPending
+	if c.Country == "" {
+		c.Country = "all"
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO push_campaigns(id,created_by,title,body,url,scheduled_at,status,repeat_hours)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-		c.ID, createdBy, c.Title, c.Body, c.URL, c.ScheduledAt, c.Status, c.RepeatHours)
+		INSERT INTO push_campaigns(id,created_by,title,body,url,country,scheduled_at,status,repeat_hours)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		c.ID, createdBy, c.Title, c.Body, c.URL, c.Country, c.ScheduledAt, c.Status, c.RepeatHours)
 	return err
 }
 
 // ListPushCampaigns returns the most recent campaigns plus every repeating one
-// still in flight, so the admin view never hides an active repeat.
-func (s *Store) ListPushCampaigns(ctx context.Context) ([]model.PushCampaign, error) {
+// still in flight, so the admin view never hides an active repeat. country
+// filters by target catalog; "" lists every country.
+func (s *Store) ListPushCampaigns(ctx context.Context, country string) ([]model.PushCampaign, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+pushCampaignCols+`
 		FROM push_campaigns
-		WHERE (repeat_hours > 0 AND status IN ($1,$2))
-		   OR id IN (SELECT id FROM push_campaigns ORDER BY created_at DESC LIMIT 100)
-		ORDER BY created_at DESC`, CampaignPending, CampaignSending)
+		WHERE ($2 = '' OR country = $2)
+		  AND ((repeat_hours > 0 AND status IN ($1,$3))
+		       OR id IN (SELECT id FROM push_campaigns ORDER BY created_at DESC LIMIT 100))
+		ORDER BY created_at DESC`, CampaignPending, country, CampaignSending)
 	if err != nil {
 		return nil, err
 	}
@@ -366,9 +383,11 @@ func (s *Store) ClaimPushCampaign(ctx context.Context) (*model.PushCampaign, err
 			)
 			RETURNING `+pushCampaignCols+`
 		), published AS (
-			INSERT INTO notification_inbox(id,title,body,url,published_at)
-			SELECT $3,title,body,url,now() FROM claimed
-			RETURNING id
+			INSERT INTO notification_inbox(id,title,body,url,country,published_at)
+			SELECT $3,title,body,url,country,now() FROM claimed
+			-- Both CTEs expose an id column; aliasing this one keeps the
+			-- outer projection unambiguous.
+			RETURNING id AS published_id
 		)
 		SELECT `+pushCampaignCols+` FROM claimed CROSS JOIN published`,
 		CampaignSending, CampaignPending, NewID()))
@@ -403,17 +422,21 @@ func (s *Store) FinishPushCampaign(ctx context.Context, id, status string, selec
 	return err
 }
 
-// NotificationInbox returns the most recent published notifications.
-func (s *Store) NotificationInbox(ctx context.Context) ([]model.Notification, error) {
+// NotificationInbox returns the most recent published notifications of one
+// catalog, plus the ones sent to every country. A signed-in client reads only
+// their own country; country "" (admin) returns everything.
+func (s *Store) NotificationInbox(ctx context.Context, country string) ([]model.Notification, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id,title,body,url,published_at
-		FROM notification_inbox ORDER BY published_at DESC,id DESC LIMIT 100`)
+		SELECT id,title,body,url,country,published_at
+		FROM notification_inbox
+		WHERE $1 = '' OR country = $1 OR country = 'all'
+		ORDER BY published_at DESC,id DESC LIMIT 100`, country)
 	if err != nil {
 		return nil, err
 	}
 	return collect(rows, func(row scanner) (model.Notification, error) {
 		var n model.Notification
-		err := row.Scan(&n.ID, &n.Title, &n.Body, &n.URL, &n.PublishedAt)
+		err := row.Scan(&n.ID, &n.Title, &n.Body, &n.URL, &n.Country, &n.PublishedAt)
 		return n, err
 	})
 }

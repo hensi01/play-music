@@ -35,7 +35,7 @@ func TestCampaignClaimConcurrentPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = pool.Exec(context.Background(), "DELETE FROM push_campaigns WHERE id=$1", id) }()
-	s := &Server{store: store.New(pool), cfg: &config.Config{PushProvider: "relay", RelayAppID: "test", RelayAppSecret: "test", RelayVapidPublicKey: "test"}}
+	s := &Server{store: store.New(pool), log: slog.New(slog.NewTextHandler(io.Discard, nil)), cfg: &config.Config{PushProvider: "relay", RelayAppID: "test", RelayAppSecret: "test", RelayVapidPublicKey: "test"}}
 	// A fresh test DB has no recipients, so no external push request is made.
 	var count int
 	if err = pool.QueryRow(ctx, "SELECT count(*) FROM push_subscriptions WHERE user_id IS NOT NULL AND active").Scan(&count); err != nil || count != 0 {
@@ -156,11 +156,17 @@ func TestCampaignRepeatPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Exec(ctx, `DELETE FROM push_campaigns WHERE id=$1`, id)
-	s := &Server{store: store.New(pool), cfg: &config.Config{PushProvider: "relay", RelayAppID: "test", RelayAppSecret: "test", RelayVapidPublicKey: "test"}}
+	// The publish is counted as a delta: a sibling test may have published a
+	// campaign with the same title into the same database.
+	var before int
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM notification_inbox WHERE title='Test' AND body='Test'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store.New(pool), log: slog.New(slog.NewTextHandler(io.Discard, nil)), cfg: &config.Config{PushProvider: "relay", RelayAppID: "test", RelayAppSecret: "test", RelayVapidPublicKey: "test"}}
 	s.runPushCampaign(ctx)
 	var published int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM notification_inbox WHERE title='Test' AND body='Test'`).Scan(&published); err != nil || published != 1 {
-		t.Fatalf("published=%d err=%v", published, err)
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM notification_inbox WHERE title='Test' AND body='Test'`).Scan(&published); err != nil || published != before+1 {
+		t.Fatalf("published=%d (before %d) err=%v", published, before, err)
 	}
 	inbox := httptest.NewRecorder()
 	s.handleNotificationInbox(inbox, httptest.NewRequest("GET", "/api/notifications", nil))

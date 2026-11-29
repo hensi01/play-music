@@ -131,7 +131,7 @@ func (s *Server) routes() []route {
 		{"DELETE /api/admin/users/{id}", requireAdmin(s.handleAdminDeleteUser)},
 
 		// Admin catalogue.
-		{"GET /api/admin/categories", requireAdmin(s.handleCategories)},
+		{"GET /api/admin/categories", requireAdmin(s.handleAdminCategories)},
 		{"POST /api/admin/categories", requireAdmin(s.handleAdminCreateCategory)},
 		{"GET /api/admin/categories/{id}", requireAdmin(s.handleAdminCategoryDetail)},
 		{"PUT /api/admin/categories/{id}", requireAdmin(s.handleAdminUpdateCategory)},

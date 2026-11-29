@@ -14,19 +14,15 @@ import (
 
 	"play-music/internal/auth"
 	"play-music/internal/config"
-	"play-music/internal/db"
 	"play-music/internal/model"
 	"play-music/internal/store"
 )
 
 func TestGuestCatalogAndCountryFiltering(t *testing.T) {
-	url := testDisposableDB(t)
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	// A private schema keeps this fixture's three tracks from colliding with the
+	// songs the other integration tests seed.
+	pool := testSchemaPool(t, "guest_catalog")
 
 	st := store.New(pool)
 	cfg := &config.Config{AdminUsername: "guest-test-admin", AdminPassword: "guest-test-password"}
@@ -62,9 +58,15 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 		return rec
 	}
 
-	admin, adminToken, err := authsvc.LoginUsername(ctx, cfg.AdminUsername, cfg.AdminPassword)
-	if err != nil || !admin.IsAdmin {
-		t.Fatalf("admin login: admin=%v err=%v", admin.IsAdmin, err)
+	// The first test to run bootstraps the only admin account; sign a token for
+	// whichever admin exists instead of assuming this test's credentials won.
+	var adminID string
+	if err := pool.QueryRow(ctx, "SELECT id FROM users WHERE is_admin LIMIT 1").Scan(&adminID); err != nil {
+		t.Fatalf("admin account: %v", err)
+	}
+	adminToken, err := authsvc.Sign(model.User{ID: adminID, IsAdmin: true})
+	if err != nil {
+		t.Fatal(err)
 	}
 	adminCall := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -137,9 +139,11 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 		return out
 	}
 	// A retired or unknown slug must never widen the catalog to everything.
+	// Asserted on this fixture's own tracks: the shared test schema can hold
+	// songs from other tests, so an exact row count is not meaningful here.
 	for _, stale := range []string{"ar", "cl", "pe", "zz", "all"} {
 		songs := ids(callGuest("/api/songs", stale))
-		if len(songs) != 1 || songs[0] != globalID {
+		if !slices.Contains(songs, globalID) || slices.Contains(songs, mxID) || slices.Contains(songs, sharedID) {
 			t.Fatalf("guest %q leaked the catalog: %v, want only the default-country song", stale, songs)
 		}
 	}
@@ -151,7 +155,7 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 
 	brRec := callGuest("/api/songs?country=br", "")
 	brSongs := ids(brRec)
-	if len(brSongs) != 1 || brSongs[0] != globalID {
+	if !slices.Contains(brSongs, globalID) || slices.Contains(brSongs, mxID) || slices.Contains(brSongs, sharedID) {
 		t.Fatalf("guest br songs unexpected: %v (%s)", brSongs, brRec.Body.String())
 	}
 

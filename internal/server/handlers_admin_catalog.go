@@ -11,6 +11,9 @@ import (
 	"play-music/internal/store"
 )
 
+// writeAdminSongsPage paginates the admin songs list. The country comes from
+// ?country= and is applied by the store's own filter, so "all" (or "") keeps
+// the previous "every song" behaviour.
 func (s *Server) writeAdminSongsPage(w http.ResponseWriter, r *http.Request, country string) {
 	query := r.URL.Query()
 	page := 1
@@ -63,8 +66,29 @@ func (s *Server) writeAdminSongsPage(w http.ResponseWriter, r *http.Request, cou
 	}{AdminSongsPage: result, CategoryIDs: categoryIDs, CategoryList: categories})
 }
 
+// handleAdminCategories is the admin listing: it honours ?country= so the
+// category list and its song counts match the selected catalog.
+func (s *Server) handleAdminCategories(w http.ResponseWriter, r *http.Request) {
+	country, err := filterCountry(r.URL.Query().Get("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cats, err := s.store.GetCategories(withCatalogCountry(r, country).Context())
+	if err != nil {
+		handleStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cats)
+}
+
 func (s *Server) handleAdminPlaylists(w http.ResponseWriter, r *http.Request) {
-	playlists, err := s.store.ListAdminPlaylists(r.Context())
+	country, err := filterCountry(r.URL.Query().Get("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	playlists, err := s.store.ListAdminPlaylists(withCatalogCountry(r, country).Context())
 	if err != nil {
 		handleStoreError(w, err)
 		return
@@ -83,6 +107,12 @@ func (s *Server) handleAdminDeletePlaylist(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleAdminArtists(w http.ResponseWriter, r *http.Request) {
+	country, err := filterCountry(r.URL.Query().Get("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	r = withCatalogCountry(r, country)
 	if r.URL.Query().Get("includeEmpty") != "true" {
 		s.handleArtists(w, r)
 		return

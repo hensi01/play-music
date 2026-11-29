@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"play-music/internal/model"
+	"play-music/internal/phone"
 	"play-music/internal/store"
 )
 
@@ -348,6 +349,7 @@ func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		pushMessage
+		Country     string    `json:"country"`
 		ScheduledAt time.Time `json:"scheduledAt"`
 		RepeatHours int       `json:"repeatHours"`
 	}
@@ -367,6 +369,10 @@ func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	country, ok := campaignCountry(w, req.Country)
+	if !ok {
+		return
+	}
 	if req.ScheduledAt.IsZero() {
 		req.ScheduledAt = time.Now().UTC()
 	}
@@ -379,6 +385,7 @@ func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
 		Title:       msg.Title,
 		Body:        msg.Body,
 		URL:         msg.URL,
+		Country:     country,
 		ScheduledAt: req.ScheduledAt,
 		Status:      store.CampaignPending,
 		RepeatHours: req.RepeatHours,
@@ -390,8 +397,30 @@ func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, campaign)
 }
 
+// campaignCountry validates a notification target. Every country is a valid
+// audience, so an empty request means all of them.
+func campaignCountry(w http.ResponseWriter, raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "all", true
+	}
+	country, err := phone.NormalizeSongCountry(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return "", false
+	}
+	return country, true
+}
+
 func (s *Server) handleListCampaigns(w http.ResponseWriter, r *http.Request) {
-	campaigns, err := s.store.ListPushCampaigns(r.Context())
+	// The admin list is filtered by the selected country; "all" is the
+	// explicit "every country" choice and is returned as-is to the client.
+	country, err := filterCountry(r.URL.Query().Get("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	campaigns, err := s.store.ListPushCampaigns(r.Context(), country)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Não foi possível consultar notificações")
 		return

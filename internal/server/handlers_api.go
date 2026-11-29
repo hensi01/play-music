@@ -18,6 +18,27 @@ import (
 	"play-music/internal/version"
 )
 
+// filterCountry normalizes the ?country= used by administrative listings.
+// "" means every country; a specific code or "all" restricts the list. A
+// retired or unknown slug is rejected instead of silently widening the view.
+func filterCountry(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	return phone.NormalizeSongCountry(raw)
+}
+
+// withCatalogCountry binds the requested country to the request context so the
+// store scopes its catalogue queries. A country of "" (all) leaves the context
+// untouched, which every catalogue query reads as "no restriction".
+func withCatalogCountry(r *http.Request, country string) *http.Request {
+	if country == "" {
+		return r
+	}
+	return r.WithContext(store.WithCountry(r.Context(), country))
+}
+
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	u, err := s.store.GetUser(r.Context(), userIDOf(r.Context()))
 	if err != nil {
@@ -532,7 +553,17 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.store.ListUsers(r.Context())
+	country, err := filterCountry(r.URL.Query().Get("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Accounts are never "global": unlike songs, a client always belongs to one
+	// catalog. So "all" here means every country, not the global-only bucket.
+	if country == "all" {
+		country = ""
+	}
+	users, err := s.store.ListUsers(r.Context(), country)
 	if err != nil {
 		handleStoreError(w, err)
 		return
@@ -778,21 +809,17 @@ func (s *Server) handleAdminDeleteCategory(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var filterCountry string
-	if rawCountry := strings.TrimSpace(r.URL.Query().Get("country")); rawCountry != "" {
-		normalized, err := phone.NormalizeSongCountry(rawCountry)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		filterCountry = normalized
+	filterCountry, err := filterCountry(r.URL.Query().Get("country"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	query := r.URL.Query()
 	if query.Has("page") || query.Has("sort") || query.Has("order") {
 		s.writeAdminSongsPage(w, r, filterCountry)
 		return
 	}
-	songs, err := s.store.AllSongs(ctx)
+	songs, err := s.store.AllSongs(withCatalogCountry(r, filterCountry).Context())
 	if err != nil {
 		handleStoreError(w, err)
 		return
@@ -801,30 +828,12 @@ func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
-	if filterCountry != "" {
-		filtered := make([]model.Song, 0, len(songs))
-		for _, song := range songs {
-			if filterCountry == "all" && (song.Country == "all" || song.Country == "") {
-				filtered = append(filtered, song)
-			} else if filterCountry != "all" && (song.Country == "all" || song.Country == filterCountry) {
-				filtered = append(filtered, song)
-			} else {
-				for _, country := range song.Countries {
-					if country == filterCountry {
-						filtered = append(filtered, song)
-						break
-					}
-				}
-			}
-		}
-		songs = filtered
-	}
 	cats, err := s.store.CategorySongIDs(ctx)
 	if err != nil {
 		handleStoreError(w, err)
 		return
 	}
-	categories, err := s.store.GetCategories(ctx)
+	categories, err := s.store.GetCategories(withCatalogCountry(r, filterCountry).Context())
 	if err != nil {
 		handleStoreError(w, err)
 		return

@@ -12,18 +12,12 @@ import (
 
 	"play-music/internal/auth"
 	"play-music/internal/config"
-	"play-music/internal/db"
 	"play-music/internal/store"
 )
 
 func TestFreeCatalogAndRecommendationsIntegration(t *testing.T) {
-	url := testDisposableDB(t)
+	pool := testSchemaPool(t, "free_catalog")
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
 	st := store.New(pool)
 	cfg := &config.Config{AdminUsername: "isolated-admin", AdminPassword: "isolated-password"}
 	authsvc, err := auth.New(ctx, cfg, st)
@@ -61,8 +55,10 @@ func TestFreeCatalogAndRecommendationsIntegration(t *testing.T) {
 	if rec := call("POST", "/api/register", "", `{"phone":"11987654321"}`); rec.Code != 409 {
 		t.Fatalf("duplicate registration: %d", rec.Code)
 	}
-	if rec := call("GET", "/api/recommendations", "", ""); rec.Code != 401 {
-		t.Fatalf("recommendations require login: %d", rec.Code)
+	// Recommendations are reachable for guests too (served from the catalogue);
+	// only the personalization needs an account.
+	if rec := call("GET", "/api/recommendations", "", ""); rec.Code != 200 {
+		t.Fatalf("guest recommendations: %d", rec.Code)
 	}
 	if rec := call("GET", "/loja.html", "", ""); rec.Code != 404 {
 		t.Fatalf("old shop: %d", rec.Code)
