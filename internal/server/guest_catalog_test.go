@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,7 +46,7 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 		`INSERT INTO songs(id, path, title, artist, artist_id, genre, duration, format, country)
 		 VALUES ($1, $2, 'Global Track', 'Mariachi Guest', $3, 'Pop', 120, 'mp3', 'all'),
 		        ($4, $5, 'Mexico Only Track', 'Mariachi Guest', $3, 'Regional', 150, 'mp3', 'mx'),
-		        ($6, $7, 'Argentina and Peru Track', 'Mariachi Guest', $3, 'Regional', 150, 'mp3', 'all')`,
+		        ($6, $7, 'Mexico and Colombia Track', 'Mariachi Guest', $3, 'Regional', 150, 'mp3', 'all')`,
 		globalID, "guest/"+globalID+".mp3", artistID,
 		mxID, "guest/"+mxID+".mp3", sharedID, "guest/"+sharedID+".mp3",
 	); err != nil {
@@ -72,7 +74,7 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec
 	}
-	registerReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"phone":"11 1234 5678","country":"ar"}`))
+	registerReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"phone":"300 123 4567","country":"co"}`))
 	registerRec := httptest.NewRecorder()
 	handler.ServeHTTP(registerRec, registerReq)
 	var registered struct {
@@ -80,19 +82,23 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 		Country string `json:"country"`
 		Phone   string `json:"phone"`
 	}
-	if err := json.Unmarshal(registerRec.Body.Bytes(), &registered); err != nil || registerRec.Code != http.StatusOK || registered.Country != "ar" || registered.Token == "" || !strings.HasPrefix(registered.Phone, "+54") {
-		t.Fatalf("Argentina registration: status=%d result=%+v err=%v (%s)", registerRec.Code, registered, err, registerRec.Body.String())
+	if err := json.Unmarshal(registerRec.Body.Bytes(), &registered); err != nil || registerRec.Code != http.StatusOK || registered.Country != "co" || registered.Token == "" || !strings.HasPrefix(registered.Phone, "+57") {
+		t.Fatalf("Colombia registration: status=%d result=%+v err=%v (%s)", registerRec.Code, registered, err, registerRec.Body.String())
 	}
-	legacyLogin := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"phone":"+54 11 1234 5678"}`))
-	legacyLogin.Header.Set("Content-Type", "application/json")
-	legacyLoginRec := httptest.NewRecorder()
-	handler.ServeHTTP(legacyLoginRec, legacyLogin)
-	if legacyLoginRec.Code != http.StatusOK {
-		t.Fatalf("Argentina international login without country field: %d %s", legacyLoginRec.Code, legacyLoginRec.Body.String())
+	// Retired catalogs are rejected outright instead of silently falling back.
+	for _, retired := range []string{"ar", "argentina", "cl", "pe"} {
+		body := fmt.Sprintf(`{"phone":"3001234567","country":%q}`, retired)
+		req := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("register with retired country %q: status=%d want 400 (%s)", retired, rec.Code, rec.Body.String())
+		}
 	}
+	// The same local digits may live in two different catalogs.
 	for _, body := range []string{
-		`{"phone":"56912345678","country":"br"}`,
-		`{"phone":"912345678","country":"cl"}`,
+		`{"phone":"3009999999","country":"mx"}`,
+		`{"phone":"3009999999","country":"co"}`,
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(body))
 		rec := httptest.NewRecorder()
@@ -101,7 +107,7 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 			t.Fatalf("same digits in separate country registrations: body=%s status=%d %s", body, rec.Code, rec.Body.String())
 		}
 	}
-	if rec := adminCall(http.MethodPut, "/api/admin/songs/"+sharedID+"/country", `{"countries":["ar","pe"],"global":false}`); rec.Code != http.StatusNoContent {
+	if rec := adminCall(http.MethodPut, "/api/admin/songs/"+sharedID+"/country", `{"countries":["mx","co"],"global":false}`); rec.Code != http.StatusNoContent {
 		t.Fatalf("admin assigns multiple countries: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -112,21 +118,41 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 		}
 	}
 
-	// Country isolation for guests via X-Country or ?country=.
-	mxRec := callGuest("/api/songs", "mx")
-	var mxSongs []struct {
-		ID string `json:"id"`
+	if rec := callGuest("/api/songs?country=br", ""); rec.Code != http.StatusOK {
+		t.Fatalf("guest br songs: %d", rec.Code)
 	}
-	if err := json.Unmarshal(mxRec.Body.Bytes(), &mxSongs); err != nil || len(mxSongs) != 2 {
-		t.Fatalf("guest mx songs = %d err=%v (%s)", len(mxSongs), err, mxRec.Body.String())
+
+	// Country isolation for guests via X-Country or ?country=.
+	ids := func(rec *httptest.ResponseRecorder) []string {
+		var songs []struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &songs); err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(songs))
+		for _, s := range songs {
+			out = append(out, s.ID)
+		}
+		return out
+	}
+	// A retired or unknown slug must never widen the catalog to everything.
+	for _, stale := range []string{"ar", "cl", "pe", "zz", "all"} {
+		songs := ids(callGuest("/api/songs", stale))
+		if len(songs) != 1 || songs[0] != globalID {
+			t.Fatalf("guest %q leaked the catalog: %v, want only the default-country song", stale, songs)
+		}
+	}
+	mxSongs := ids(callGuest("/api/songs", "mx"))
+	// MX sees the global track, the MX-only track and the MX+CO track.
+	if len(mxSongs) != 3 || !slices.Contains(mxSongs, globalID) || !slices.Contains(mxSongs, mxID) || !slices.Contains(mxSongs, sharedID) {
+		t.Fatalf("guest mx songs = %v, want global+mx+shared", mxSongs)
 	}
 
 	brRec := callGuest("/api/songs?country=br", "")
-	var brSongs []struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(brRec.Body.Bytes(), &brSongs); err != nil || len(brSongs) != 1 || brSongs[0].ID != globalID {
-		t.Fatalf("guest br songs unexpected: %+v err=%v", brSongs, err)
+	brSongs := ids(brRec)
+	if len(brSongs) != 1 || brSongs[0] != globalID {
+		t.Fatalf("guest br songs unexpected: %v (%s)", brSongs, brRec.Body.String())
 	}
 
 	if rec := callGuest("/api/songs/"+mxID+"?country=br", ""); rec.Code != http.StatusNotFound {
@@ -138,21 +164,25 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 	if rec := callGuest("/api/stream/"+mxID+"?country=br", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("guest br streaming mx song: status = %d, want 404", rec.Code)
 	}
-	for _, country := range []string{"ar", "pe"} {
-		rec := callGuest("/api/songs", country)
-		var songs []struct {
-			ID string `json:"id"`
+	for _, country := range []string{"mx", "co"} {
+		songs := ids(callGuest("/api/songs", country))
+		// Both catalogs must expose the shared track that was assigned to mx+co.
+		if !slices.Contains(songs, sharedID) {
+			t.Fatalf("guest %s songs = %v, want shared track present", country, songs)
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &songs); err != nil || len(songs) != 2 || songs[0].ID != sharedID {
-			t.Fatalf("guest %s songs = %+v err=%v (%s)", country, songs, err, rec.Body.String())
+		if slices.Contains(songs, "") {
+			t.Fatalf("guest %s songs contain an empty id: %v", country, songs)
+		}
+		if country == "co" && slices.Contains(songs, mxID) {
+			t.Fatalf("guest co leaked the MX-only track: %v", songs)
 		}
 	}
-	if rec := callGuest("/api/songs/"+sharedID, "cl"); rec.Code != http.StatusNotFound {
-		t.Fatalf("guest Chile reading Argentina/Peru song: status = %d, want 404", rec.Code)
+	if rec := callGuest("/api/songs/"+sharedID, "br"); rec.Code != http.StatusNotFound {
+		t.Fatalf("guest br reading mx/co song: status = %d, want 404", rec.Code)
 	}
 
-	// The country slug/header still selects the catalog for an authenticated
-	// client whose account was created under a different country.
+	// A signed-in client is locked to the country of its account: the URL and
+	// header can no longer select another catalog.
 	brUser := &model.User{ID: store.NewID(), Phone: "11987654321", Country: "br", Name: "Brazil client"}
 	if err := st.CreateUser(ctx, brUser, "unused-password-hash", nil); err != nil {
 		t.Fatal(err)
@@ -166,11 +196,21 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 	loggedReq.Header.Set("X-Country", "mx")
 	loggedRec := httptest.NewRecorder()
 	handler.ServeHTTP(loggedRec, loggedReq)
-	var loggedSongs []struct {
-		ID string `json:"id"`
+	loggedSongs := ids(loggedRec)
+	// The BR catalog holds only the global track; the MX-only song stays hidden
+	// even though the request asked for MX.
+	if len(loggedSongs) != 1 || loggedSongs[0] != globalID {
+		t.Fatalf("logged-in BR client escaped to MX catalog: status=%d songs=%v (%s)", loggedRec.Code, loggedSongs, loggedRec.Body.String())
 	}
-	if err := json.Unmarshal(loggedRec.Body.Bytes(), &loggedSongs); err != nil || loggedRec.Code != http.StatusOK || len(loggedSongs) != 2 {
-		t.Fatalf("logged MX catalog: status=%d songs=%+v err=%v (%s)", loggedRec.Code, loggedSongs, err, loggedRec.Body.String())
+
+	// Same lock through ?country=.
+	queryReq := httptest.NewRequest(http.MethodGet, "/api/songs?country=mx", nil)
+	queryReq.Header.Set(auth.HeaderName, "Bearer "+brToken)
+	queryRec := httptest.NewRecorder()
+	handler.ServeHTTP(queryRec, queryReq)
+	loggedSongs = ids(queryRec)
+	if len(loggedSongs) != 1 || loggedSongs[0] != globalID {
+		t.Fatalf("logged-in BR client switched catalog via ?country=: songs=%v (%s)", loggedSongs, queryRec.Body.String())
 	}
 
 	adminSongs := adminCall(http.MethodGet, "/api/admin/songs?page=1", "")
@@ -196,12 +236,10 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 	if rec := adminCall(http.MethodPut, "/api/admin/songs/"+sharedID+"/country", `{"countries":[],"global":true}`); rec.Code != http.StatusNoContent {
 		t.Fatalf("admin makes song global: %d %s", rec.Code, rec.Body.String())
 	}
-	clRec := callGuest("/api/songs", "cl")
-	var clSongs []struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(clRec.Body.Bytes(), &clSongs); err != nil || len(clSongs) != 2 || clSongs[0].ID != sharedID {
-		t.Fatalf("global song missing from Chile catalog: %+v err=%v (%s)", clSongs, err, clRec.Body.String())
+	brGlobalRec := callGuest("/api/songs", "br")
+	brGlobalSongs := ids(brGlobalRec)
+	if len(brGlobalSongs) != 2 || !slices.Contains(brGlobalSongs, sharedID) {
+		t.Fatalf("global song missing from Brazil catalog: %v (%s)", brGlobalSongs, brGlobalRec.Body.String())
 	}
 	globalAdminSongs := adminCall(http.MethodGet, "/api/admin/songs?page=1", "")
 	adminPayload.Songs = nil
@@ -219,7 +257,7 @@ func TestGuestCatalogAndCountryFiltering(t *testing.T) {
 	}
 
 	// Account-scoped routes stay protected.
-	if rec := callGuest("/api/recommendations", "ar"); rec.Code != http.StatusOK {
+	if rec := callGuest("/api/recommendations", "co"); rec.Code != http.StatusOK {
 		t.Fatalf("guest recommendations: status = %d, want 200", rec.Code)
 	}
 	for _, protected := range []string{"/api/me", "/api/playlists", "/api/me/liked"} {

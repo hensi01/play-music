@@ -53,17 +53,13 @@ func TestNormalizeForCountry(t *testing.T) {
 		{"co", "300 123 4567", "573001234567", false},
 		{"colombia", "+57 300 123 4567", "573001234567", false},
 		{"colômbia", "573001234567", "573001234567", false},
-		{"ar", "11 1234 5678", "541112345678", false},
-		{"argentina", "+54 11 1234 5678", "541112345678", false},
-		{"cl", "9 1234 5678", "56912345678", false},
-		{"chile", "+56 9 1234 5678", "56912345678", false},
-		{"pe", "999 999 999", "51999999999", false},
-		{"perú", "+51 999 999 999", "51999999999", false},
 		{"co", "0001234567", "", true}, // starts with 0
 		{"", "+52 55 1234 5678", "525512345678", false},
 		{"", "+57 300 123 4567", "573001234567", false},
 		{"", "11987654321", "11987654321", false},
-		{"cl", "12345678", "", true},
+		{"ar", "11 1234 5678", "", true}, // retired catalog
+		{"cl", "9 1234 5678", "", true},  // retired catalog
+		{"pe", "999 999 999", "", true},  // retired catalog
 	}
 
 	for _, c := range cases {
@@ -96,11 +92,22 @@ func TestFormat(t *testing.T) {
 	if got := Format("573001234567"); got != "+57 300 123 4567" {
 		t.Fatalf("Format CO = %q", got)
 	}
-	if got := FormatForCountry("56912345678", "cl"); got != "+56 9 1234 5678" {
-		t.Fatalf("Format CL = %q", got)
+	if got := FormatForCountry("573001234567", "co"); got != "+57 300 123 4567" {
+		t.Fatalf("Format CO = %q", got)
 	}
-	if got := FormatForCountry("51999999999", "pe"); got != "+51 999 999 999" {
-		t.Fatalf("Format PE = %q", got)
+}
+
+func TestRetiredCountriesRejected(t *testing.T) {
+	for _, slug := range []string{"ar", "argentina", "cl", "chile", "pe", "peru", "perú"} {
+		if _, ok := ResolveCountry(slug); ok {
+			t.Fatalf("ResolveCountry(%q) still supported", slug)
+		}
+		if _, err := NormalizeCountryCode(slug); err != ErrUnsupportedCountry {
+			t.Fatalf("NormalizeCountryCode(%q) err = %v, want ErrUnsupportedCountry", slug, err)
+		}
+		if _, err := NormalizeSongCountry(slug); err != ErrUnsupportedCountry {
+			t.Fatalf("NormalizeSongCountry(%q) err = %v, want ErrUnsupportedCountry", slug, err)
+		}
 	}
 }
 
@@ -120,9 +127,9 @@ func TestNormalizeSongCountry(t *testing.T) {
 		{"México", "mx", false},
 		{"co", "co", false},
 		{"Colômbia", "co", false},
-		{"ar", "ar", false},
-		{"cl", "cl", false},
-		{"pe", "pe", false},
+		{"ar", "", true},
+		{"cl", "", true},
+		{"pe", "", true},
 	}
 	for _, c := range cases {
 		got, err := NormalizeSongCountry(c.in)
@@ -142,17 +149,20 @@ func TestNormalizeSongCountry(t *testing.T) {
 }
 
 func TestCountryCodeForInput(t *testing.T) {
-	if got, err := CountryCodeForInput("", "+56 9 1234 5678"); err != nil || got != "cl" {
-		t.Fatalf("explicit Chile number: got=%q err=%v", got, err)
+	if got, err := CountryCodeForInput("", "+57 300 123 4567"); err != nil || got != "co" {
+		t.Fatalf("explicit Colombia number: got=%q err=%v", got, err)
 	}
 	if got, err := CountryCodeForInput("", "56912345678"); err != nil || got != "br" {
 		t.Fatalf("local number must keep legacy Brazil default: got=%q err=%v", got, err)
 	}
-	if got, err := CountryCodeForInput("peru", "999999999"); err != nil || got != "pe" {
+	if got, err := CountryCodeForInput("colombia", "3001234567"); err != nil || got != "co" {
 		t.Fatalf("country name: got=%q err=%v", got, err)
 	}
 	if _, err := CountryCodeForInput("xx", "11987654321"); err == nil {
 		t.Fatal("unsupported slug should be rejected")
+	}
+	if _, err := CountryCodeForInput("chile", "912345678"); err == nil {
+		t.Fatal("retired country slug should be rejected")
 	}
 }
 
@@ -168,9 +178,11 @@ func TestCountryOf(t *testing.T) {
 		{"+52 55 1234 5678", "mx"},
 		{"573001234567", "co"},
 		{"+57 300 123 4567", "co"},
-		{"541112345678", "ar"},
-		{"56912345678", "cl"},
-		{"51999999999", "pe"},
+		// Retired countries no longer resolve; a migrated +54/+56/+51 number
+		// falls back to the Brazil default instead of a catalog that is gone.
+		{"541112345678", "br"},
+		{"56912345678", "br"},
+		{"51999999999", "br"},
 	}
 	for _, c := range cases {
 		if got := CountryOf(c.phone); got != c.want {

@@ -60,7 +60,7 @@ func TestStaticUnknownAsset404(t *testing.T) {
 func TestStaticSpaFallbackPreserved(t *testing.T) {
 	s := testStaticServer()
 	h := s.handleStatic()
-	for _, p := range []string{"/", "/home", "/library", "/login", "/admin/login", "/some/hash/route", "/br", "/mx", "/co", "/ar", "/cl", "/pe"} {
+	for _, p := range []string{"/", "/home", "/library", "/login", "/admin/login", "/some/hash/route", "/br", "/mx", "/co", "/br/login", "/mx/login", "/co/login", "/br/register"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
 		if rec.Code != http.StatusOK {

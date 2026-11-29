@@ -12,17 +12,23 @@
       window.navigator.standalone === true
   }
 
-  // The admin login page is a real path (not a hash route) and shows neither
-  // the install overlay nor the notification gate.
+  // The admin login page and the per-country login pages are real paths (not
+  // hash routes) and show neither the install overlay nor the notification
+  // gate.
   function onAdminLogin() {
     const p = window.location.pathname.replace(/\/+$/, '')
     return p === '/admin/login' || (p === '/admin' && !window.location.hash)
+  }
+
+  function onCountryLogin() {
+    return /^\/[a-zA-Z]{2}\/(login|register)\/?$/.test(window.location.pathname)
   }
 
   window.__pmPlatform = {
     isIOS,
     isInstalled,
     onAdminLogin,
+    onCountryLogin,
     // Written by pwa.js once it wires the install flow.
     install: null,
     dismissInstall: null,

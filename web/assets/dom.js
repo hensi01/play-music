@@ -40,7 +40,7 @@ const spanishText = new Map(Object.entries({
 
 function inSpanish() {
   const code = String(window.location.pathname || '').split('/').filter(Boolean)[0]?.toLowerCase()
-  return ['mx', 'co', 'ar', 'cl', 'pe'].includes(code)
+  return ['mx', 'co'].includes(code)
 }
 
 function localized(value) {

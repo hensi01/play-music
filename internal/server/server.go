@@ -207,14 +207,7 @@ func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 				}
 				ctx = context.WithValue(ctx, ctxUserID, claims.UserID)
 				if !claims.IsAdmin {
-					country := guestCountryFromRequest(r)
-					if country == "" {
-						country = claims.Country
-					}
-					if country == "" {
-						country = phone.CountryOf(claims.Phone)
-					}
-					if country != "" {
+					if country := accountCountry(claims); country != "" {
 						ctx = store.WithCountry(ctx, country)
 					}
 				}
@@ -229,17 +222,30 @@ func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// accountCountry is the catalog country of a signed-in client. It is the only
+// source for authenticated requests: a logged-in user is locked to the country
+// of their account and cannot switch catalogs through ?country= or X-Country.
+func accountCountry(claims *auth.Claims) string {
+	if country := claims.Country; country != "" {
+		return country
+	}
+	return phone.CountryOf(claims.Phone)
+}
+
 func guestCountryFromRequest(r *http.Request) string {
 	raw := strings.TrimSpace(r.URL.Query().Get("country"))
 	if raw == "" {
 		raw = strings.TrimSpace(r.Header.Get("X-Country"))
 	}
 	if raw == "" {
+		// No catalog requested: every song is visible, as before.
 		return ""
 	}
 	normalized, err := phone.NormalizeSongCountry(raw)
 	if err != nil || normalized == "all" {
-		return ""
+		// A retired/unknown slug, or the admin-only "all" wildcard, must not
+		// widen a guest catalog to everything: fall back to the default country.
+		return phone.DefaultCountry
 	}
 	return normalized
 }
@@ -254,14 +260,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
 		if !claims.IsAdmin {
-			country := guestCountryFromRequest(r)
-			if country == "" {
-				country = claims.Country
-			}
-			if country == "" {
-				country = phone.CountryOf(claims.Phone)
-			}
-			if country != "" {
+			if country := accountCountry(claims); country != "" {
 				ctx = store.WithCountry(ctx, country)
 			}
 		}

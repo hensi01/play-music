@@ -12,6 +12,10 @@ var (
 	ErrUnsupportedCountry = errors.New("país não suportado")
 )
 
+// DefaultCountry is the catalog and country assumed when a request names none
+// or names one that no longer exists.
+const DefaultCountry = "br"
+
 type Country struct {
 	Code         string
 	DialCode     string
@@ -42,46 +46,18 @@ var countries = map[string]Country{
 		LocalLens:    []int{10},
 		StoreWithDDI: true,
 	},
-	"ar": {
-		Code:         "ar",
-		DialCode:     "54",
-		Name:         "Argentina",
-		LocalLens:    []int{10},
-		StoreWithDDI: true,
-	},
-	"cl": {
-		Code:         "cl",
-		DialCode:     "56",
-		Name:         "Chile",
-		LocalLens:    []int{9},
-		StoreWithDDI: true,
-	},
-	"pe": {
-		Code:         "pe",
-		DialCode:     "51",
-		Name:         "Perú",
-		LocalLens:    []int{9},
-		StoreWithDDI: true,
-	},
 }
 
 var countryAliases = map[string]string{
-	"br":        "br",
-	"brasil":    "br",
-	"brazil":    "br",
-	"mx":        "mx",
-	"mexico":    "mx",
-	"méxico":    "mx",
-	"co":        "co",
-	"colombia":  "co",
-	"colômbia":  "co",
-	"ar":        "ar",
-	"argentina": "ar",
-	"cl":        "cl",
-	"chile":     "cl",
-	"pe":        "pe",
-	"peru":      "pe",
-	"perú":      "pe",
+	"br":       "br",
+	"brasil":   "br",
+	"brazil":   "br",
+	"mx":       "mx",
+	"mexico":   "mx",
+	"méxico":   "mx",
+	"co":       "co",
+	"colombia": "co",
+	"colômbia": "co",
 }
 
 func ResolveCountry(slug string) (Country, bool) {
@@ -120,7 +96,7 @@ func CountryCodeForInput(countrySlug, rawPhone string) (string, error) {
 		return "br", nil
 	}
 	digits := onlyDigits(trimmed)
-	for _, code := range []string{"mx", "co", "ar", "cl", "pe", "br"} {
+	for _, code := range []string{"mx", "co", "br"} {
 		country := countries[code]
 		if strings.HasPrefix(digits, country.DialCode) && hasLen(len(digits)-len(country.DialCode), country.LocalLens) {
 			return code, nil
@@ -173,15 +149,6 @@ func NormalizeForCountry(countrySlug, raw string) (string, error) {
 			if strings.HasPrefix(d, "57") && len(d) == 12 {
 				return normalizeCountryDigits(countries["co"], d)
 			}
-			if strings.HasPrefix(d, "54") && len(d) == 12 {
-				return normalizeCountryDigits(countries["ar"], d)
-			}
-			if strings.HasPrefix(d, "56") && len(d) == 11 {
-				return normalizeCountryDigits(countries["cl"], d)
-			}
-			if strings.HasPrefix(d, "51") && len(d) == 11 {
-				return normalizeCountryDigits(countries["pe"], d)
-			}
 			if strings.HasPrefix(d, "55") && (len(d) == 12 || len(d) == 13) {
 				return normalizeCountryDigits(countries["br"], d)
 			}
@@ -228,15 +195,6 @@ func Format(digits string) string {
 	if len(digits) == 12 && strings.HasPrefix(digits, "57") {
 		return "+57 " + digits[2:5] + " " + digits[5:8] + " " + digits[8:12]
 	}
-	if len(digits) == 12 && strings.HasPrefix(digits, "54") {
-		return "+54 " + digits[2:4] + " " + digits[4:8] + " " + digits[8:12]
-	}
-	if len(digits) == 11 && strings.HasPrefix(digits, "56") {
-		return "+56 " + digits[2:3] + " " + digits[3:7] + " " + digits[7:11]
-	}
-	if len(digits) == 11 && strings.HasPrefix(digits, "51") {
-		return "+51 " + digits[2:5] + " " + digits[5:8] + " " + digits[8:11]
-	}
 	if len(digits) == 11 {
 		return "(" + digits[0:2] + ") " + digits[2:7] + "-" + digits[7:11]
 	}
@@ -247,8 +205,7 @@ func Format(digits string) string {
 }
 
 // FormatForCountry renders a stored phone using the country selected at
-// registration. This avoids inferring Chile or Peru from overlapping Brazilian
-// area-code prefixes.
+// registration instead of inferring it from the digits alone.
 func FormatForCountry(digits, countryCode string) string {
 	c, ok := ResolveCountry(countryCode)
 	if !ok || countryCode == "" {
@@ -266,18 +223,6 @@ func FormatForCountry(digits, countryCode string) string {
 		}
 	case "co":
 		if len(local) == 10 {
-			formatted = local[:3] + " " + local[3:6] + " " + local[6:]
-		}
-	case "ar":
-		if len(local) == 10 {
-			formatted = local[:2] + " " + local[2:6] + " " + local[6:]
-		}
-	case "cl":
-		if len(local) == 9 {
-			formatted = local[:1] + " " + local[1:5] + " " + local[5:]
-		}
-	case "pe":
-		if len(local) == 9 {
 			formatted = local[:3] + " " + local[3:6] + " " + local[6:]
 		}
 	case "br":
@@ -316,15 +261,6 @@ func CountryOf(storedPhone string) string {
 	}
 	if len(d) == 12 && strings.HasPrefix(d, "57") {
 		return "co"
-	}
-	if len(d) == 12 && strings.HasPrefix(d, "54") {
-		return "ar"
-	}
-	if len(d) == 11 && strings.HasPrefix(d, "56") {
-		return "cl"
-	}
-	if len(d) == 11 && strings.HasPrefix(d, "51") {
-		return "pe"
 	}
 	return "br"
 }

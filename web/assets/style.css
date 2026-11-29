@@ -1005,44 +1005,6 @@ img {
   color: var(--faint);
 }
 
-.country-switcher {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.country-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 8px 6px;
-  border-radius: 10px;
-  border: 1px solid var(--outline, #6d6d75);
-  background: var(--surface-3, #22222a);
-  color: var(--subtext, #b3b3b3);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, color 0.15s;
-}
-
-.country-pill:hover {
-  color: var(--text, #fff);
-  border-color: var(--accent, #1ed760);
-}
-
-.country-pill.active {
-  background: rgba(30, 215, 96, 0.16);
-  border-color: var(--accent, #1ed760);
-  color: var(--text, #fff);
-}
-
-.country-pill-dial {
-  opacity: 0.8;
-  font-weight: 500;
-}
-
 .phone-input-group {
   display: flex;
   align-items: stretch;
@@ -3609,48 +3571,6 @@ button:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.sidebar-guest-country {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.sidebar-guest-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--faint);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.guest-country-pills {
-  display: flex;
-  gap: 4px;
-}
-
-.guest-country-pill {
-  padding: 4px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-soft);
-  background: transparent;
-  color: var(--subtext);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.guest-country-pill:hover {
-  color: var(--text);
-  border-color: var(--accent);
-}
-
-.guest-country-pill.active {
-  background: var(--accent-fill, var(--accent));
-  color: var(--on-accent, #000);
-  border-color: transparent;
 }
 
 .country-assignment-control,

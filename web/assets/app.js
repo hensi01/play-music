@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, getGuestCountry, setGuestCountry, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, decodeBase64URL } from './api.js'
+import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, detectCountryFromPhone, getGuestCountry, setGuestCountry, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, decodeBase64URL } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtDurationLong, pluralize } from './format.js'
 import * as player from './player.js'
@@ -1815,6 +1815,16 @@ function openLoginScreen(mode = 'client') {
   render()
 }
 
+// loginPathCountry reports the country of a /<country>/login or
+// /<country>/register URL. Each supported catalog has its own login page and
+// that page is the only place the country is chosen.
+function loginPathCountry() {
+  const segments = String(window.location.pathname || '').split('/').filter(Boolean)
+  if (segments.length !== 2) return null
+  if (!['login', 'register'].includes(segments[1].toLowerCase())) return null
+  return resolveCountrySlug(segments[0])
+}
+
 const LOGIN_COPY = {
   pt: {
     loginSubtitle: 'Entre com seu telefone para curtidas e playlists',
@@ -1829,7 +1839,6 @@ const LOGIN_COPY = {
     formatHint: (c) => `Formato ${c.name} (${c.dial}): ${c.placeholder}`,
     wait: 'Aguarde…',
     loginErr: 'Erro ao entrar',
-    countryLabel: 'País de acesso',
   },
   es: {
     loginSubtitle: 'Ingresa con tu teléfono para tus me gusta y playlists',
@@ -1844,25 +1853,7 @@ const LOGIN_COPY = {
     formatHint: (c) => `Formato ${c.name} (${c.dial}): ${c.placeholder}`,
     wait: 'Espera…',
     loginErr: 'Error al iniciar sesión',
-    countryLabel: 'País de acceso',
   },
-}
-
-function selectCountrySlug(code, rawPhoneOverride = null) {
-  const nextCode = COUNTRIES[code] ? code : 'br'
-  const changed = selectedCountry !== nextCode
-  selectedCountry = nextCode
-  setGuestCountry(selectedCountry)
-  if (rawPhoneOverride !== null) {
-    draftPhone = phoneMask(rawPhoneOverride, selectedCountry)
-  } else if (draftPhone) {
-    draftPhone = phoneMask(draftPhone, selectedCountry)
-  }
-  if (changed) clearCountryScopedState()
-  const targetPath = `/${selectedCountry}${window.location.search}${window.location.hash}`
-  if (window.location.pathname !== `/${selectedCountry}`) window.history.pushState({}, '', targetPath)
-  render()
-  if (auth.user && changed) void loadPlaylists()
 }
 
 function renderLogin(container) {
@@ -1874,24 +1865,6 @@ function renderLogin(container) {
   const country = COUNTRIES[selectedCountry] || COUNTRIES.br
   const copy = LOGIN_COPY[country.lang] || LOGIN_COPY.pt
 
-  const countrySwitcher = el(
-    'div',
-    { class: 'country-switcher', role: 'group', 'aria-label': copy.countryLabel },
-    ...Object.values(COUNTRIES).map((c) =>
-      el(
-        'button',
-        {
-          type: 'button',
-          class: `country-pill ${c.code === country.code ? 'active' : ''}`,
-          'aria-pressed': String(c.code === country.code),
-          onclick: () => selectCountrySlug(c.code),
-        },
-        `${c.name} `,
-        el('span', { class: 'country-pill-dial' }, c.dial),
-      ),
-    ),
-  )
-
   const phoneInput = el('input', {
     class: 'form-input phone-input-field',
     type: 'tel',
@@ -1902,9 +1875,10 @@ function renderLogin(container) {
     autocomplete: 'tel-national',
     required: true,
   })
-  bindPhoneMask(phoneInput, () => country.code, {
-    onCountryChange: (detected, pasted) => selectCountrySlug(detected, pasted),
-  })
+  // The catalog country is fixed by the page URL. A pasted number from another
+  // country no longer switches the page: stripping the dial code would bind
+  // the account to the wrong catalog, so the input stays masked for this page.
+  bindPhoneMask(phoneInput, () => country.code)
   phoneInput.addEventListener('input', () => {
     draftPhone = phoneInput.value
   })
@@ -1919,7 +1893,17 @@ function renderLogin(container) {
 
   const errorEl = el('p', { class: 'login-error' })
   const submitBtn = el('button', { class: 'login-submit', type: 'submit' }, loginMode === 'register' ? copy.submitRegister : copy.submitLogin)
-  const switchBtn = el('button', { class: 'login-mode-link', type: 'button', onclick: () => { loginMode = loginMode === 'client' ? 'register' : 'client'; render() } }, loginMode === 'client' ? copy.switchToRegister : copy.switchToLogin)
+  const switchBtn = el('button', {
+    class: 'login-mode-link',
+    type: 'button',
+    onclick: () => {
+      loginMode = loginMode === 'client' ? 'register' : 'client'
+      if (loginPathCountry()) {
+        window.history.replaceState({}, '', `/${selectedCountry}/${loginMode === 'register' ? 'register' : 'login'}`)
+      }
+      render()
+    },
+  }, loginMode === 'client' ? copy.switchToRegister : copy.switchToLogin)
 
   const form = el(
     'form',
@@ -1947,6 +1931,10 @@ function renderLogin(container) {
             setAuth({ user, loading: false })
           }
           draftPhone = ''
+          if (loginPathCountry()) {
+            window.location.assign(`/${selectedCountry}/`)
+            return
+          }
           if (!parseHash().path.startsWith('/song/')) navigate('/')
         } catch (err) {
           errorEl.textContent = err instanceof Error ? err.message : copy.loginErr
@@ -1957,7 +1945,6 @@ function renderLogin(container) {
         }
       },
     },
-    countrySwitcher,
     phoneGroup,
     maskHint,
     errorEl,
@@ -1972,6 +1959,12 @@ function renderLogin(container) {
       type: 'button',
       onclick: () => {
         guestLoginOpen = false
+        if (loginPathCountry()) {
+          // Country login pages are real paths; leave the page instead of a
+          // no-op hash navigation.
+          window.location.assign(`/${selectedCountry}/`)
+          return
+        }
         const { path } = parseHash()
         if (path === '/login' || path === '/register') navigate('/')
         else render()
@@ -2136,28 +2129,6 @@ function sidebarContent(onNavigate) {
         : el(
             'div',
             { class: 'sidebar-guest' },
-            el(
-              'div',
-              { class: 'sidebar-guest-country', role: 'group', 'aria-label': 'Catálogo por país' },
-              el('span', { class: 'sidebar-guest-label' }, 'Catálogo'),
-              el(
-                'div',
-                { class: 'guest-country-pills' },
-                ...Object.values(COUNTRIES).map((c) =>
-                  el(
-                    'button',
-                    {
-                      type: 'button',
-                      class: `guest-country-pill ${c.code === selectedCountry ? 'active' : ''}`,
-                      'aria-pressed': String(c.code === selectedCountry),
-                      title: `${c.name} (/${c.slug})`,
-                      onclick: () => { onNavigate?.(); selectCountrySlug(c.code) },
-                    },
-                    c.code.toUpperCase(),
-                  ),
-                ),
-              ),
-            ),
             el(
               'div',
               { class: 'sidebar-guest-actions' },
@@ -2493,7 +2464,35 @@ function notificationInbox() {
 
 // ---------- Render ----------
 
+// accountCountrySlug is the catalog country of the signed-in client, or null
+// for guests and admins. A logged-in client is locked to this country: the URL
+// never changes it, matching the server, which ignores X-Country/?country= for
+// authenticated requests.
+function accountCountrySlug() {
+  if (!auth.user || auth.user.isAdmin) return null
+  const code = auth.user.country || detectCountryFromPhone(auth.user.phone || '')
+  return COUNTRIES[code] ? code : null
+}
+
 function render() {
+  // Keep the UI on the account country while signed in, and make the address
+  // bar agree so a shared link cannot pull the client into another catalog.
+  const lockedCountry = accountCountrySlug()
+  if (lockedCountry) {
+    if (selectedCountry !== lockedCountry) {
+      selectedCountry = lockedCountry
+      libData = null
+      libLoading = false
+      searchResults = null
+    }
+    setGuestCountry(lockedCountry)
+    const expectedPath = `/${lockedCountry}`
+    if (loginPathCountry() || /^\/(br|mx|co)\/?$/.test(window.location.pathname)) {
+      if (window.location.pathname.replace(/\/$/, '') !== expectedPath) {
+        window.history.replaceState({}, '', expectedPath + window.location.search + window.location.hash)
+      }
+    }
+  }
   const interfaceCountry = COUNTRIES[selectedCountry] || COUNTRIES.br
   document.documentElement.lang = interfaceCountry.lang === 'es' ? 'es' : 'pt-BR'
   if (auth.loading) {
@@ -2512,6 +2511,23 @@ function render() {
   }
 
   const currentRoute = parseHash().path
+  const pathCountry = loginPathCountry()
+  if (pathCountry && (auth.user || !guestLoginOpen)) {
+    selectedCountry = pathCountry
+    setGuestCountry(selectedCountry)
+  }
+  const onLoginPath = Boolean(pathCountry)
+  if (onLoginPath) {
+    if (auth.user) {
+      // Signed-in users are locked to their account country; their login page
+      // has nothing to offer.
+      window.location.replace(`/${selectedCountry}/`)
+      return
+    }
+    loginMode = String(window.location.pathname || '').split('/').filter(Boolean)[1]?.toLowerCase() === 'register' ? 'register' : 'client'
+    renderLogin(root)
+    return
+  }
   if (!auth.user && (guestLoginOpen || currentRoute === '/login' || currentRoute === '/register')) {
     if (!guestLoginOpen) {
       loginMode = currentRoute === '/register' ? 'register' : 'client'
