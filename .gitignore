@@ -17,6 +17,7 @@ openspec/
 .agents
 .playwright-mcp/
 .graphify/
+.codegraph/
 srv*.log
 
 m1-srv*
