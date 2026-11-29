@@ -39,7 +39,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Telefone não cadastrado")
 		return
 	}
-	u, token, err := s.auth.LoginPhone(r.Context(), normalized)
+	country, err := phone.CountryCodeForInput(req.Country, req.Phone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	u, token, err := s.auth.LoginPhone(r.Context(), normalized, country)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -76,6 +81,7 @@ type session struct {
 	Username           string `json:"username,omitempty"`
 	Name               string `json:"name"`
 	Phone              string `json:"phone,omitempty"`
+	Country            string `json:"country,omitempty"`
 	IsAdmin            bool   `json:"isAdmin"`
 	ActivationRequired bool   `json:"activationRequired"`
 }
@@ -88,6 +94,7 @@ func writeLoginResponse(w http.ResponseWriter, u model.User, isAdmin bool, token
 		Username:           u.Username,
 		Name:               u.Name,
 		Phone:              u.Phone,
+		Country:            u.Country,
 		IsAdmin:            isAdmin,
 		ActivationRequired: activationRequired,
 	})

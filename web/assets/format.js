@@ -24,5 +24,16 @@ export function fmtMB(bytes) {
 
 // pluralize renders "1 música" / "3 músicas".
 export function pluralize(n, singular, plural) {
+	if (typeof document !== 'undefined' && document.documentElement.lang === 'es') {
+	  const spanish = {
+	    'música': 'canción', 'músicas': 'canciones',
+	    'álbum salvo': 'álbum guardado', 'álbuns salvos': 'álbumes guardados',
+	    'faixa': 'pista', 'faixas': 'pistas',
+	    'selecionada': 'seleccionada', 'selecionadas': 'seleccionadas',
+	    'categoria': 'categoría', 'categorias': 'categorías',
+	  }
+	  singular = spanish[singular] ?? singular
+	  plural = spanish[plural] ?? plural
+	}
   return `${n} ${n === 1 ? singular : plural}`
 }

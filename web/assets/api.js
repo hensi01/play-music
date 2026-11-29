@@ -101,7 +101,7 @@ async function apiFetch(path, options = {}) {
   const token = options.anonymous ? null : getToken()
   const headers = new Headers(options.headers)
   if (token) headers.set(AUTH_HEADER, `Bearer ${token}`)
-  else headers.set('X-Country', getGuestCountry())
+  headers.set('X-Country', getGuestCountry())
   if (isChatGPTBrowser()) headers.set(PUSH_UNAVAILABLE_HEADER, '1')
 
   const { anonymous, ...fetchOptions } = options
@@ -202,6 +202,7 @@ export const endpoints = {
     playlists: () => api.get('/api/admin/playlists'),
     deletePlaylist: (id) => api.del(`/api/admin/playlists/${encodeURIComponent(id)}`),
     uploadSong: (fd) => apiFetch('/api/admin/songs', { method: 'POST', body: fd }),
+    updateSongCountries: (id, countries, global) => api.put(`/api/admin/songs/${encodeURIComponent(id)}/country`, { countries, global }),
     uploadSongPhoto: (id, file) => api.upload(`/api/admin/songs/${id}/photo`, file),
     deleteSongPhoto: (id) => api.del(`/api/admin/songs/${id}/photo`),
     uploadCategoryPhoto: (id, file) => api.upload(`/api/admin/categories/${id}/photo`, file),
@@ -215,7 +216,7 @@ export function artworkUrl(id, size = 300) {
   const q = new URLSearchParams({ size: String(size) })
   const token = getToken()
   if (token) q.set('jwt', token)
-  else q.set('country', getGuestCountry())
+  q.set('country', getGuestCountry())
   if (isChatGPTBrowser()) q.set('pushUnavailable', '1')
   return resolve(`/api/artwork/${id}?${q.toString()}`)
 }
@@ -226,7 +227,7 @@ export function streamUrl(song) {
   const q = new URLSearchParams()
   const token = getToken()
   if (token) q.set('jwt', token)
-  else q.set('country', getGuestCountry())
+  q.set('country', getGuestCountry())
   if (isChatGPTBrowser()) q.set('pushUnavailable', '1')
   const qs = q.toString()
   return resolve(`/api/stream/${song.id}${qs ? `?${qs}` : ''}`)
@@ -243,6 +244,7 @@ export const COUNTRIES = {
     minDigits: 10,
     maxDigits: 11,
     lang: 'pt',
+    locale: 'pt-BR',
   },
   mx: {
     code: 'mx',
@@ -254,17 +256,31 @@ export const COUNTRIES = {
     minDigits: 10,
     maxDigits: 10,
     lang: 'es',
+    locale: 'es-MX',
   },
   co: {
     code: 'co',
     slug: 'co',
-    name: 'Colômbia',
+    name: 'Colombia',
     dial: '+57',
     placeholder: '300 123 4567',
     maskLabel: '999 999 9999',
     minDigits: 10,
     maxDigits: 10,
     lang: 'es',
+    locale: 'es-CO',
+  },
+  ar: {
+    code: 'ar', slug: 'ar', name: 'Argentina', dial: '+54', placeholder: '11 1234 5678',
+    maskLabel: '99 9999 9999', minDigits: 10, maxDigits: 10, lang: 'es', locale: 'es-AR',
+  },
+  cl: {
+    code: 'cl', slug: 'cl', name: 'Chile', dial: '+56', placeholder: '9 1234 5678',
+    maskLabel: '9 9999 9999', minDigits: 9, maxDigits: 9, lang: 'es', locale: 'es-CL',
+  },
+  pe: {
+    code: 'pe', slug: 'pe', name: 'Perú', dial: '+51', placeholder: '999 999 999',
+    maskLabel: '999 999 999', minDigits: 9, maxDigits: 9, lang: 'es', locale: 'es-PE',
   },
 }
 
@@ -278,6 +294,13 @@ const COUNTRY_SLUGS = {
   co: 'co',
   colombia: 'co',
   'colômbia': 'co',
+  ar: 'ar',
+  argentina: 'ar',
+  cl: 'cl',
+  chile: 'cl',
+  pe: 'pe',
+  peru: 'pe',
+  'perú': 'pe',
 }
 
 export function resolveCountrySlug(pathname = '', hash = '') {
@@ -300,6 +323,9 @@ export function detectExplicitCountryPrefix(raw = '') {
   if (str.startsWith('+52')) return 'mx'
   if (str.startsWith('+57')) return 'co'
   if (str.startsWith('+55')) return 'br'
+  if (str.startsWith('+54')) return 'ar'
+  if (str.startsWith('+56')) return 'cl'
+  if (str.startsWith('+51')) return 'pe'
   return null
 }
 
@@ -308,6 +334,9 @@ export function detectCountryFromPhone(raw = '') {
   const digits = str.replace(/\D/g, '')
   if (str.startsWith('+52') || (digits.startsWith('52') && digits.length === 12)) return 'mx'
   if (str.startsWith('+57') || (digits.startsWith('57') && digits.length === 12)) return 'co'
+  if (str.startsWith('+54') || (digits.startsWith('54') && digits.length === 12)) return 'ar'
+  if (str.startsWith('+56') || (digits.startsWith('56') && digits.length === 11)) return 'cl'
+  if (str.startsWith('+51') || (digits.startsWith('51') && digits.length === 11)) return 'pe'
   return 'br'
 }
 
@@ -334,6 +363,27 @@ function formatColombiaLocal(digits) {
   return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`
 }
 
+function formatArgentinaLocal(digits) {
+  const d = digits.slice(0, 10)
+  if (d.length <= 2) return d
+  if (d.length <= 6) return `${d.slice(0, 2)} ${d.slice(2)}`
+  return `${d.slice(0, 2)} ${d.slice(2, 6)} ${d.slice(6)}`
+}
+
+function formatChileLocal(digits) {
+  const d = digits.slice(0, 9)
+  if (d.length <= 1) return d
+  if (d.length <= 5) return `${d.slice(0, 1)} ${d.slice(1)}`
+  return `${d.slice(0, 1)} ${d.slice(1, 5)} ${d.slice(5)}`
+}
+
+function formatPeruLocal(digits) {
+  const d = digits.slice(0, 9)
+  if (d.length <= 3) return d
+  if (d.length <= 6) return `${d.slice(0, 3)} ${d.slice(3)}`
+  return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`
+}
+
 function stripCountryDial(raw, countryCode) {
   const str = String(raw || '').trim()
   let digits = str.replace(/\D/g, '')
@@ -352,6 +402,18 @@ export function phoneMask(raw, country) {
   const allDigits = str.replace(/\D/g, '')
 
   if (!country) {
+    if (trimmed.startsWith('+54') || (allDigits.startsWith('54') && allDigits.length === 12)) {
+      const local = stripCountryDial(str, 'ar')
+      return local ? `+54 ${formatArgentinaLocal(local)}` : '+54'
+    }
+    if (trimmed.startsWith('+56') || (allDigits.startsWith('56') && allDigits.length === 11)) {
+      const local = stripCountryDial(str, 'cl')
+      return local ? `+56 ${formatChileLocal(local)}` : '+56'
+    }
+    if (trimmed.startsWith('+51') || (allDigits.startsWith('51') && allDigits.length === 11)) {
+      const local = stripCountryDial(str, 'pe')
+      return local ? `+51 ${formatPeruLocal(local)}` : '+51'
+    }
     if (trimmed.startsWith('+52') || (allDigits.startsWith('52') && allDigits.length === 12)) {
       const local = stripCountryDial(str, 'mx')
       return local ? `+52 ${formatMexicoLocal(local)}` : '+52'
@@ -366,13 +428,16 @@ export function phoneMask(raw, country) {
   const local = stripCountryDial(str, country)
   if (country === 'mx') return formatMexicoLocal(local)
   if (country === 'co') return formatColombiaLocal(local)
+  if (country === 'ar') return formatArgentinaLocal(local)
+  if (country === 'cl') return formatChileLocal(local)
+  if (country === 'pe') return formatPeruLocal(local)
   return formatBrazilLocal(local)
 }
 
-export function formatPhoneDisplay(raw = '') {
+export function formatPhoneDisplay(raw = '', countryOverride = '') {
   const str = String(raw || '').trim()
   if (!str) return ''
-  const country = detectCountryFromPhone(str)
+  const country = COUNTRIES[countryOverride] ? countryOverride : detectCountryFromPhone(str)
   const c = COUNTRIES[country] || COUNTRIES.br
   const masked = phoneMask(str, c.code)
   return masked ? `${c.dial} ${masked}` : str

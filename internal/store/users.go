@@ -9,12 +9,12 @@ import (
 	"play-music/internal/model"
 )
 
-const userCols = "id, username, email, phone, name, is_admin, created_at"
+const userCols = "id, username, email, phone, country_code, name, is_admin, created_at"
 
 func scanUser(row pgx.Row) (*model.User, error) {
 	var u model.User
 	var username, email, phone *string
-	err := row.Scan(&u.ID, &username, &email, &phone, &u.Name, &u.IsAdmin, &u.CreatedAt)
+	err := row.Scan(&u.ID, &username, &email, &phone, &u.Country, &u.Name, &u.IsAdmin, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -36,10 +36,10 @@ func scanUser(row pgx.Row) (*model.User, error) {
 func (s *Store) CreateUser(ctx context.Context, u *model.User, passwordHash string, categoryIDs []string) error {
 	err := dbTx(ctx, s, func(q queryer) error {
 		if err := q.QueryRow(ctx, `
-			INSERT INTO users (id, username, email, phone, name, password_hash, is_admin, created_at)
-			VALUES ($1, NULLIF($2, ''), $3, NULLIF($4, ''), $5, $6, $7, now())
+			INSERT INTO users (id, username, email, phone, country_code, name, password_hash, is_admin, created_at)
+			VALUES ($1, NULLIF($2, ''), $3, NULLIF($4, ''), $5, $6, $7, $8, now())
 			RETURNING created_at`,
-			u.ID, u.Username, u.Email, u.Phone, u.Name, passwordHash, u.IsAdmin).Scan(&u.CreatedAt); err != nil {
+			u.ID, u.Username, u.Email, u.Phone, u.Country, u.Name, passwordHash, u.IsAdmin).Scan(&u.CreatedAt); err != nil {
 			return err
 		}
 		return setUserCategories(ctx, q, u.ID, categoryIDs)
@@ -71,9 +71,16 @@ func (s *Store) GetUserByUsernameOrEmail(ctx context.Context, credential string)
 
 // GetUserByPhone finds a client account by its normalized phone number. The
 // password hash is not loaded: a phone is a client credential, not a password.
-func (s *Store) GetUserByPhone(ctx context.Context, phone string) (*model.User, error) {
+
+func (s *Store) GetUserByPhone(ctx context.Context, phone string, country ...string) (*model.User, error) {
+	query := "SELECT " + userCols + " FROM users WHERE phone=$1"
+	args := []any{phone}
+	if len(country) > 0 && country[0] != "" {
+		query += " AND country_code=$2"
+		args = append(args, country[0])
+	}
 	u, err := scanUser(s.pool.QueryRow(ctx,
-		"SELECT "+userCols+" FROM users WHERE phone=$1", phone))
+		query, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -118,6 +125,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 type UserPatch struct {
 	Name          string
 	Phone         *string
+	Country       *string
 	Username      *string
 	Email         *string
 	PasswordHash  string
@@ -137,7 +145,11 @@ func (s *Store) UpdateUser(ctx context.Context, id string, p UserPatch) error {
 			}
 		}
 		if p.Phone != nil {
-			if _, err := q.Exec(ctx, "UPDATE users SET phone=NULLIF($2, '') WHERE id=$1", id, *p.Phone); err != nil {
+			if _, err := q.Exec(ctx, "UPDATE users SET phone=NULLIF($2, ''), country_code=COALESCE($3, country_code) WHERE id=$1", id, *p.Phone, p.Country); err != nil {
+				return err
+			}
+		} else if p.Country != nil {
+			if _, err := q.Exec(ctx, "UPDATE users SET country_code=$2 WHERE id=$1", id, *p.Country); err != nil {
 				return err
 			}
 		}

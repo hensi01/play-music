@@ -94,8 +94,8 @@ func notFoundIfEmpty(tag pgconn.CommandTag, err error) error {
 
 type countryCtxKey struct{}
 
-// WithCountry binds a client country code ("br", "mx", "co") to ctx so catalog
-// queries restrict results to songs available in that country (plus "all").
+// WithCountry binds a client country code to ctx so catalog queries restrict
+// results to songs available in that country (plus global songs).
 func WithCountry(ctx context.Context, country string) context.Context {
 	return context.WithValue(ctx, countryCtxKey{}, country)
 }

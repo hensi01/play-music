@@ -9,9 +9,12 @@ import (
 	"play-music/internal/model"
 )
 
-const playlistCols = `
+func playlistCols(countryParam string) string {
+	return `
 	p.id, p.name, p.comment, p.owner,
-	(SELECT count(*)::int FROM playlist_tracks pt WHERE pt.playlist_id=p.id) AS song_count`
+	(SELECT count(*)::int FROM playlist_tracks pt JOIN songs s ON s.id=pt.song_id
+	 WHERE pt.playlist_id=p.id AND ` + songCountryClause(countryParam) + `) AS song_count`
+}
 
 func scanPlaylist(row scanner) (*model.Playlist, error) {
 	var p model.Playlist
@@ -36,8 +39,8 @@ func collectPlaylists(rows pgx.Rows) ([]model.Playlist, error) {
 
 func (s *Store) GetPlaylists(ctx context.Context, userID string) ([]model.Playlist, error) {
 	rows, err := s.pool.Query(ctx,
-		"SELECT "+playlistCols+" FROM playlists p WHERE p.user_id=$1 ORDER BY p.name COLLATE \"C\" ASC",
-		userID)
+		"SELECT "+playlistCols("$2")+" FROM playlists p WHERE p.user_id=$1 AND ($2='' OR EXISTS (SELECT 1 FROM playlist_tracks pt JOIN songs s ON s.id=pt.song_id WHERE pt.playlist_id=p.id AND "+songCountryClause("$2")+")) ORDER BY p.name COLLATE \"C\" ASC",
+		userID, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +72,10 @@ func (s *Store) ListAdminPlaylists(ctx context.Context) ([]AdminPlaylist, error)
 
 func (s *Store) SearchPlaylists(ctx context.Context, userID, q string, limit int) ([]model.Playlist, error) {
 	rows, err := s.pool.Query(ctx,
-		"SELECT "+playlistCols+` FROM playlists p
-		 WHERE p.user_id=$1 AND unaccent(p.name) ILIKE unaccent($2) ESCAPE '\' ORDER BY p.name LIMIT $3`,
-		userID, likePattern(q), limit)
+		"SELECT "+playlistCols("$4")+` FROM playlists p
+		 WHERE p.user_id=$1 AND unaccent(p.name) ILIKE unaccent($2) ESCAPE '\'
+		   AND ($4='' OR EXISTS (SELECT 1 FROM playlist_tracks pt JOIN songs s ON s.id=pt.song_id WHERE pt.playlist_id=p.id AND `+songCountryClause("$4")+`)) ORDER BY p.name LIMIT $3`,
+		userID, likePattern(q), limit, CountryFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +84,7 @@ func (s *Store) SearchPlaylists(ctx context.Context, userID, q string, limit int
 
 func (s *Store) GetPlaylist(ctx context.Context, userID, id string) (*model.Playlist, error) {
 	p, err := scanPlaylist(s.pool.QueryRow(ctx,
-		"SELECT "+playlistCols+" FROM playlists p WHERE p.id=$1 AND p.user_id=$2", id, userID))
+		"SELECT "+playlistCols("$3")+" FROM playlists p WHERE p.id=$1 AND p.user_id=$2", id, userID, CountryFromContext(ctx)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

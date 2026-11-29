@@ -38,6 +38,10 @@ func (s *Server) writeAdminSongsPage(w http.ResponseWriter, r *http.Request, cou
 		handleStoreError(w, err)
 		return
 	}
+	if err := s.attachSongCountryAssignments(ctx, result.Songs); err != nil {
+		handleStoreError(w, err)
+		return
+	}
 	ids := make([]string, 0, len(result.Songs))
 	for _, song := range result.Songs {
 		ids = append(ids, song.ID)

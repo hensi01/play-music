@@ -19,11 +19,12 @@ const songCols = `
 	s.id, s.path, s.title, COALESCE(NULLIF(s.artist, ''), (SELECT ar.name FROM artists ar WHERE ar.id=s.artist_id), ''), COALESCE(s.artist_id, ''), s.album,
 	COALESCE(s.album_id, ''), s.year, s.genre, s.duration, s.format, s.bitrate,
 	s.sample_rate, s.track_number, s.disc_number, s.size, s.has_cover,
-	s.country, s.created_at, s.updated_at, s.play_count,
+	CASE WHEN s.country = 'custom' THEN '' ELSE s.country END, s.created_at, s.updated_at, s.play_count,
 	FALSE AS liked`
 
 func songCountryClause(param string) string {
-	return "(" + param + " = '' OR s.country = 'all' OR s.country = " + param + ")"
+	return "(" + param + " = '' OR s.country = 'all' OR s.country = " + param +
+		" OR EXISTS (SELECT 1 FROM song_countries sc WHERE sc.song_id=s.id AND sc.country=" + param + "))"
 }
 
 // songDest is the destination list for a songCols row. It is the only place
@@ -68,10 +69,72 @@ func (s *Store) GetSong(ctx context.Context, id string) (*model.Song, error) {
 }
 
 func (s *Store) UpdateSongCountry(ctx context.Context, id, country string) error {
-	tag, err := s.pool.Exec(ctx,
-		"UPDATE songs SET country=$2, updated_at=now() WHERE id=$1",
-		id, country)
-	return notFoundIfEmpty(tag, err)
+	if country == "all" {
+		return s.UpdateSongCountries(ctx, id, nil, true)
+	}
+	return s.UpdateSongCountries(ctx, id, []string{country}, false)
+}
+
+// UpdateSongCountries assigns a song to any supported country set, or makes it
+// global. The legacy songs.country value remains populated for older clients.
+func (s *Store) UpdateSongCountries(ctx context.Context, id string, countries []string, global bool) error {
+	return dbTx(ctx, s, func(q queryer) error {
+		legacy := "custom"
+		if global {
+			legacy = "all"
+		} else if len(countries) == 1 {
+			legacy = countries[0]
+		}
+		tag, err := q.Exec(ctx, "UPDATE songs SET country=$2, updated_at=now() WHERE id=$1", id, legacy)
+		if err = notFoundIfEmpty(tag, err); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, "DELETE FROM song_countries WHERE song_id=$1", id); err != nil {
+			return err
+		}
+		if global {
+			return nil
+		}
+		for _, country := range countries {
+			if _, err := q.Exec(ctx, "INSERT INTO song_countries(song_id,country) VALUES($1,$2) ON CONFLICT DO NOTHING", id, country); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SongCountryAssignments returns the scope used by the central admin catalog.
+func (s *Store) SongCountryAssignments(ctx context.Context, ids []string) (map[string][]string, map[string]bool, error) {
+	countries := make(map[string][]string, len(ids))
+	global := make(map[string]bool, len(ids))
+	if len(ids) == 0 {
+		return countries, global, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT s.id, s.country, sc.country
+		FROM songs s LEFT JOIN song_countries sc ON sc.song_id=s.id
+		WHERE s.id=ANY($1) ORDER BY s.id, sc.country`, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, err = collect(rows, func(row scanner) (struct{}, error) {
+		var id, legacy string
+		var country *string
+		if err := row.Scan(&id, &legacy, &country); err != nil {
+			return struct{}{}, err
+		}
+		if legacy == "all" || legacy == "" {
+			global[id] = true
+		} else if country != nil {
+			countries[id] = append(countries[id], *country)
+		} else {
+			// Rows assigned before the many-to-many migration are represented by
+			// the legacy column until they are edited in the admin panel.
+			countries[id] = append(countries[id], legacy)
+		}
+		return struct{}{}, nil
+	})
+	return countries, global, err
 }
 
 func (s *Store) SongExists(ctx context.Context, id string) (bool, error) {
@@ -293,7 +356,7 @@ type AdminSongsPage struct {
 }
 
 func (s *Store) ListAdminSongsPage(ctx context.Context, country string, page int, sort string, ascending bool) (AdminSongsPage, error) {
-	const filter = "($1 = '' OR COALESCE(NULLIF(s.country, ''), 'all') = $1)"
+	const filter = "($1 = '' OR ($1 = 'all' AND COALESCE(NULLIF(s.country, ''), 'all') = 'all') OR ($1 <> 'all' AND (s.country = 'all' OR s.country = $1 OR EXISTS (SELECT 1 FROM song_countries sc WHERE sc.song_id=s.id AND sc.country=$1))))"
 	result := AdminSongsPage{PageSize: AdminSongsPageSize}
 	column := "s.created_at"
 	if sort == "duration" {

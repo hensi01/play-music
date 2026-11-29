@@ -30,6 +30,7 @@ func modelUserFromClaims(c *auth.Claims) model.User {
 		ID:       c.UserID,
 		Username: c.Username,
 		Phone:    c.Phone,
+		Country:  c.Country,
 		Name:     c.Name,
 		IsAdmin:  c.IsAdmin,
 	}
@@ -39,7 +40,7 @@ func modelUserFromClaims(c *auth.Claims) model.User {
 // response that includes a phone goes through here, so one form is served.
 func formatPhone(u *model.User) {
 	if u.Phone != "" {
-		u.Phone = phone.Format(u.Phone)
+		u.Phone = phone.FormatForCountry(u.Phone, u.Country)
 	}
 }
 

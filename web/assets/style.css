@@ -3637,6 +3637,29 @@ button:focus-visible {
   border-color: transparent;
 }
 
+.country-assignment-control,
+.country-assignment-list {
+  display: grid;
+  gap: 8px;
+}
+
+.country-assignment-list {
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  margin-top: 8px;
+}
+
+.country-assignment-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary, #a5a5ad);
+  font-size: 13px;
+}
+
+.country-assignment-option input {
+  accent-color: var(--accent, #d8ff43);
+}
+
 .sidebar-guest-actions {
   display: flex;
   gap: 8px;

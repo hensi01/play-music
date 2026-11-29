@@ -53,11 +53,17 @@ func TestNormalizeForCountry(t *testing.T) {
 		{"co", "300 123 4567", "573001234567", false},
 		{"colombia", "+57 300 123 4567", "573001234567", false},
 		{"colômbia", "573001234567", "573001234567", false},
+		{"ar", "11 1234 5678", "541112345678", false},
+		{"argentina", "+54 11 1234 5678", "541112345678", false},
+		{"cl", "9 1234 5678", "56912345678", false},
+		{"chile", "+56 9 1234 5678", "56912345678", false},
+		{"pe", "999 999 999", "51999999999", false},
+		{"perú", "+51 999 999 999", "51999999999", false},
 		{"co", "0001234567", "", true}, // starts with 0
 		{"", "+52 55 1234 5678", "525512345678", false},
 		{"", "+57 300 123 4567", "573001234567", false},
 		{"", "11987654321", "11987654321", false},
-		{"ar", "1122334455", "", true},
+		{"cl", "12345678", "", true},
 	}
 
 	for _, c := range cases {
@@ -90,6 +96,12 @@ func TestFormat(t *testing.T) {
 	if got := Format("573001234567"); got != "+57 300 123 4567" {
 		t.Fatalf("Format CO = %q", got)
 	}
+	if got := FormatForCountry("56912345678", "cl"); got != "+56 9 1234 5678" {
+		t.Fatalf("Format CL = %q", got)
+	}
+	if got := FormatForCountry("51999999999", "pe"); got != "+51 999 999 999" {
+		t.Fatalf("Format PE = %q", got)
+	}
 }
 
 func TestNormalizeSongCountry(t *testing.T) {
@@ -108,7 +120,9 @@ func TestNormalizeSongCountry(t *testing.T) {
 		{"México", "mx", false},
 		{"co", "co", false},
 		{"Colômbia", "co", false},
-		{"ar", "", true},
+		{"ar", "ar", false},
+		{"cl", "cl", false},
+		{"pe", "pe", false},
 	}
 	for _, c := range cases {
 		got, err := NormalizeSongCountry(c.in)
@@ -127,6 +141,21 @@ func TestNormalizeSongCountry(t *testing.T) {
 	}
 }
 
+func TestCountryCodeForInput(t *testing.T) {
+	if got, err := CountryCodeForInput("", "+56 9 1234 5678"); err != nil || got != "cl" {
+		t.Fatalf("explicit Chile number: got=%q err=%v", got, err)
+	}
+	if got, err := CountryCodeForInput("", "56912345678"); err != nil || got != "br" {
+		t.Fatalf("local number must keep legacy Brazil default: got=%q err=%v", got, err)
+	}
+	if got, err := CountryCodeForInput("peru", "999999999"); err != nil || got != "pe" {
+		t.Fatalf("country name: got=%q err=%v", got, err)
+	}
+	if _, err := CountryCodeForInput("xx", "11987654321"); err == nil {
+		t.Fatal("unsupported slug should be rejected")
+	}
+}
+
 func TestCountryOf(t *testing.T) {
 	cases := []struct {
 		phone string
@@ -139,6 +168,9 @@ func TestCountryOf(t *testing.T) {
 		{"+52 55 1234 5678", "mx"},
 		{"573001234567", "co"},
 		{"+57 300 123 4567", "co"},
+		{"541112345678", "ar"},
+		{"56912345678", "cl"},
+		{"51999999999", "pe"},
 	}
 	for _, c := range cases {
 		if got := CountryOf(c.phone); got != c.want {

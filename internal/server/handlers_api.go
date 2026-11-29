@@ -589,6 +589,11 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u.Phone = normalized
+		u.Country, err = phone.CountryCodeForInput(req.Country, req.Phone)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if hash, err = bcryptPassword(randomSecret()); err != nil {
 			handleStoreError(w, err)
 			return
@@ -662,6 +667,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		patch.Email = &email
 		empty := ""
 		patch.Phone = &empty // becoming an admin clears the phone
+		patch.Country = &empty
 	} else {
 		normalized, nerr := phone.NormalizeForCountry(req.Country, strings.TrimSpace(req.Phone))
 		if nerr != nil {
@@ -669,6 +675,12 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.Phone = &normalized
+		country, cerr := phone.CountryCodeForInput(req.Country, req.Phone)
+		if cerr != nil {
+			writeError(w, http.StatusBadRequest, cerr.Error())
+			return
+		}
+		patch.Country = &country
 		empty := ""
 		patch.Username = &empty
 		patch.Email = &empty
@@ -785,11 +797,24 @@ func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
+	if err := s.attachSongCountryAssignments(ctx, songs); err != nil {
+		handleStoreError(w, err)
+		return
+	}
 	if filterCountry != "" {
 		filtered := make([]model.Song, 0, len(songs))
 		for _, song := range songs {
-			if song.Country == filterCountry || (song.Country == "" && filterCountry == "all") {
+			if filterCountry == "all" && (song.Country == "all" || song.Country == "") {
 				filtered = append(filtered, song)
+			} else if filterCountry != "all" && (song.Country == "all" || song.Country == filterCountry) {
+				filtered = append(filtered, song)
+			} else {
+				for _, country := range song.Countries {
+					if country == filterCountry {
+						filtered = append(filtered, song)
+						break
+					}
+				}
 			}
 		}
 		songs = filtered
@@ -813,21 +838,80 @@ func (s *Server) handleAdminSongs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminUpdateSongCountry(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Country string `json:"country"`
+		Country   string   `json:"country"`
+		Countries []string `json:"countries"`
+		Global    *bool    `json:"global"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	country, err := phone.NormalizeSongCountry(req.Country)
+	countries, global, err := normalizeSongAssignments(req.Country, req.Countries, req.Global)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.store.UpdateSongCountry(r.Context(), r.PathValue("id"), country); err != nil {
+	if err := s.store.UpdateSongCountries(r.Context(), r.PathValue("id"), countries, global); err != nil {
 		handleStoreError(w, err)
 		return
 	}
 	writeNoContent(w)
+}
+
+func (s *Server) attachSongCountryAssignments(ctx context.Context, songs []model.Song) error {
+	ids := make([]string, len(songs))
+	for i := range songs {
+		ids[i] = songs[i].ID
+	}
+	countries, global, err := s.store.SongCountryAssignments(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range songs {
+		songs[i].Countries = countries[songs[i].ID]
+		songs[i].Global = global[songs[i].ID]
+	}
+	return nil
+}
+
+// normalizeSongAssignments supports the old single-country request while
+// accepting a multi-country selection for new admin clients.
+func normalizeSongAssignments(legacy string, rawCountries []string, global *bool) ([]string, bool, error) {
+	if rawCountries == nil && global == nil {
+		country, err := phone.NormalizeSongCountry(legacy)
+		if err != nil {
+			return nil, false, err
+		}
+		if country == "all" {
+			return nil, true, nil
+		}
+		return []string{country}, false, nil
+	}
+
+	selected := make([]string, 0, len(rawCountries))
+	seen := make(map[string]bool, len(rawCountries))
+	for _, raw := range rawCountries {
+		country, err := phone.NormalizeSongCountry(raw)
+		if err != nil {
+			return nil, false, err
+		}
+		if country == "all" {
+			if len(rawCountries) != 1 || (global != nil && !*global) {
+				return nil, false, errors.New("país global não pode ser combinado com países específicos")
+			}
+			return nil, true, nil
+		}
+		if !seen[country] {
+			seen[country] = true
+			selected = append(selected, country)
+		}
+	}
+	if global != nil && *global {
+		return nil, true, nil
+	}
+	if len(selected) == 0 {
+		return nil, false, errors.New("selecione ao menos um país ou disponibilize globalmente")
+	}
+	return selected, false, nil
 }
 
 const maxPhotoBytes = 15 << 20
@@ -938,7 +1022,17 @@ func (s *Server) handleAdminUploadSong(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, tooLargeMessage(maxUploadBytes))
 		return
 	}
-	country, err := phone.NormalizeSongCountry(r.FormValue("country"))
+	globalForm := strings.TrimSpace(r.FormValue("global"))
+	var globalSelection *bool
+	if globalForm != "" {
+		parsed, parseErr := strconv.ParseBool(globalForm)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, "Disponibilidade global inválida")
+			return
+		}
+		globalSelection = &parsed
+	}
+	countries, global, err := normalizeSongAssignments(r.FormValue("country"), r.MultipartForm.Value["countries"], globalSelection)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1027,8 +1121,12 @@ func (s *Server) handleAdminUploadSong(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("upload meta update", "err", err)
 		}
 	}
-	if country != "all" {
-		if err := s.store.UpdateSongCountry(r.Context(), song.ID, country); err != nil {
+	if !global {
+		if err := s.store.UpdateSongCountries(r.Context(), song.ID, countries, false); err != nil {
+			s.log.Warn("upload country update", "err", err)
+		}
+	} else if len(r.MultipartForm.Value["countries"]) > 0 || globalForm != "" {
+		if err := s.store.UpdateSongCountries(r.Context(), song.ID, nil, true); err != nil {
 			s.log.Warn("upload country update", "err", err)
 		}
 	}

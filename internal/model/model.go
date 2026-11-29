@@ -23,6 +23,8 @@ type Song struct {
 	Liked       bool      `json:"liked"`
 	HasCover    bool      `json:"-"`
 	Country     string    `json:"country,omitempty"`
+	Countries   []string  `json:"countries,omitempty"`
+	Global      bool      `json:"global,omitempty"`
 	CreatedAt   time.Time `json:"createdAt,omitempty"`
 	UpdatedAt   time.Time `json:"updatedAt,omitempty"`
 }
@@ -96,6 +98,7 @@ type User struct {
 	Username   string     `json:"username,omitempty"`
 	Email      string     `json:"email,omitempty"`
 	Phone      string     `json:"phone,omitempty"`
+	Country    string     `json:"country,omitempty"`
 	Name       string     `json:"name"`
 	IsAdmin    bool       `json:"isAdmin"`
 	Categories []Category `json:"categories,omitempty"`

@@ -1,5 +1,5 @@
-// Package phone normalizes, validates and formats phone numbers
-// used as the client login credential for Brazil (br), Mexico (mx) and Colombia (co).
+// Package phone normalizes, validates and formats phone numbers used as the
+// client login credential for Mi Ritmo's supported countries.
 package phone
 
 import (
@@ -13,10 +13,10 @@ var (
 )
 
 type Country struct {
-	Code       string
-	DialCode   string
-	Name       string
-	LocalLens  []int
+	Code         string
+	DialCode     string
+	Name         string
+	LocalLens    []int
 	StoreWithDDI bool
 }
 
@@ -42,18 +42,46 @@ var countries = map[string]Country{
 		LocalLens:    []int{10},
 		StoreWithDDI: true,
 	},
+	"ar": {
+		Code:         "ar",
+		DialCode:     "54",
+		Name:         "Argentina",
+		LocalLens:    []int{10},
+		StoreWithDDI: true,
+	},
+	"cl": {
+		Code:         "cl",
+		DialCode:     "56",
+		Name:         "Chile",
+		LocalLens:    []int{9},
+		StoreWithDDI: true,
+	},
+	"pe": {
+		Code:         "pe",
+		DialCode:     "51",
+		Name:         "Perú",
+		LocalLens:    []int{9},
+		StoreWithDDI: true,
+	},
 }
 
 var countryAliases = map[string]string{
-	"br":       "br",
-	"brasil":   "br",
-	"brazil":   "br",
-	"mx":       "mx",
-	"mexico":   "mx",
-	"méxico":   "mx",
-	"co":       "co",
-	"colombia": "co",
-	"colômbia": "co",
+	"br":        "br",
+	"brasil":    "br",
+	"brazil":    "br",
+	"mx":        "mx",
+	"mexico":    "mx",
+	"méxico":    "mx",
+	"co":        "co",
+	"colombia":  "co",
+	"colômbia":  "co",
+	"ar":        "ar",
+	"argentina": "ar",
+	"cl":        "cl",
+	"chile":     "cl",
+	"pe":        "pe",
+	"peru":      "pe",
+	"perú":      "pe",
 }
 
 func ResolveCountry(slug string) (Country, bool) {
@@ -65,6 +93,40 @@ func ResolveCountry(slug string) (Country, bool) {
 	}
 	c, exists := countries[code]
 	return c, exists
+}
+
+// NormalizeCountryCode returns a supported catalog/login country code. Empty
+// input retains the legacy Brazil default used by older clients.
+func NormalizeCountryCode(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "br", nil
+	}
+	country, ok := ResolveCountry(raw)
+	if !ok {
+		return "", ErrUnsupportedCountry
+	}
+	return country.Code, nil
+}
+
+// CountryCodeForInput resolves an explicit country slug first, then an
+// international phone prefix. Local numbers without a slug retain the Brazil
+// default used by legacy clients.
+func CountryCodeForInput(countrySlug, rawPhone string) (string, error) {
+	if strings.TrimSpace(countrySlug) != "" {
+		return NormalizeCountryCode(countrySlug)
+	}
+	trimmed := strings.TrimSpace(rawPhone)
+	if !strings.HasPrefix(trimmed, "+") {
+		return "br", nil
+	}
+	digits := onlyDigits(trimmed)
+	for _, code := range []string{"mx", "co", "ar", "cl", "pe", "br"} {
+		country := countries[code]
+		if strings.HasPrefix(digits, country.DialCode) && hasLen(len(digits)-len(country.DialCode), country.LocalLens) {
+			return code, nil
+		}
+	}
+	return "br", nil
 }
 
 func onlyDigits(s string) string {
@@ -110,6 +172,15 @@ func NormalizeForCountry(countrySlug, raw string) (string, error) {
 			}
 			if strings.HasPrefix(d, "57") && len(d) == 12 {
 				return normalizeCountryDigits(countries["co"], d)
+			}
+			if strings.HasPrefix(d, "54") && len(d) == 12 {
+				return normalizeCountryDigits(countries["ar"], d)
+			}
+			if strings.HasPrefix(d, "56") && len(d) == 11 {
+				return normalizeCountryDigits(countries["cl"], d)
+			}
+			if strings.HasPrefix(d, "51") && len(d) == 11 {
+				return normalizeCountryDigits(countries["pe"], d)
 			}
 			if strings.HasPrefix(d, "55") && (len(d) == 12 || len(d) == 13) {
 				return normalizeCountryDigits(countries["br"], d)
@@ -157,6 +228,15 @@ func Format(digits string) string {
 	if len(digits) == 12 && strings.HasPrefix(digits, "57") {
 		return "+57 " + digits[2:5] + " " + digits[5:8] + " " + digits[8:12]
 	}
+	if len(digits) == 12 && strings.HasPrefix(digits, "54") {
+		return "+54 " + digits[2:4] + " " + digits[4:8] + " " + digits[8:12]
+	}
+	if len(digits) == 11 && strings.HasPrefix(digits, "56") {
+		return "+56 " + digits[2:3] + " " + digits[3:7] + " " + digits[7:11]
+	}
+	if len(digits) == 11 && strings.HasPrefix(digits, "51") {
+		return "+51 " + digits[2:5] + " " + digits[5:8] + " " + digits[8:11]
+	}
 	if len(digits) == 11 {
 		return "(" + digits[0:2] + ") " + digits[2:7] + "-" + digits[7:11]
 	}
@@ -166,8 +246,51 @@ func Format(digits string) string {
 	return digits
 }
 
-// NormalizeSongCountry validates and normalizes a catalog target country
-// ("all", "br", "mx", "co"). Empty values and global aliases map to "all".
+// FormatForCountry renders a stored phone using the country selected at
+// registration. This avoids inferring Chile or Peru from overlapping Brazilian
+// area-code prefixes.
+func FormatForCountry(digits, countryCode string) string {
+	c, ok := ResolveCountry(countryCode)
+	if !ok || countryCode == "" {
+		return Format(digits)
+	}
+	local := onlyDigits(digits)
+	if c.StoreWithDDI && strings.HasPrefix(local, c.DialCode) {
+		local = strings.TrimPrefix(local, c.DialCode)
+	}
+	formatted := local
+	switch c.Code {
+	case "mx":
+		if len(local) == 10 {
+			formatted = local[:2] + " " + local[2:6] + " " + local[6:]
+		}
+	case "co":
+		if len(local) == 10 {
+			formatted = local[:3] + " " + local[3:6] + " " + local[6:]
+		}
+	case "ar":
+		if len(local) == 10 {
+			formatted = local[:2] + " " + local[2:6] + " " + local[6:]
+		}
+	case "cl":
+		if len(local) == 9 {
+			formatted = local[:1] + " " + local[1:5] + " " + local[5:]
+		}
+	case "pe":
+		if len(local) == 9 {
+			formatted = local[:3] + " " + local[3:6] + " " + local[6:]
+		}
+	case "br":
+		return Format(local)
+	}
+	if c.StoreWithDDI {
+		return "+" + c.DialCode + " " + formatted
+	}
+	return formatted
+}
+
+// NormalizeSongCountry validates and normalizes a catalog target country.
+// Empty values and global aliases map to "all".
 func NormalizeSongCountry(raw string) (string, error) {
 	key := strings.Trim(strings.ToLower(strings.TrimSpace(raw)), "/")
 	switch key {
@@ -181,7 +304,7 @@ func NormalizeSongCountry(raw string) (string, error) {
 	return c.Code, nil
 }
 
-// CountryOf infers the client's country code ("mx", "co", "br") from a stored
+// CountryOf infers the client's country code from a stored
 // phone number. An empty phone (e.g. admin) returns "".
 func CountryOf(storedPhone string) string {
 	d := onlyDigits(storedPhone)
@@ -193,6 +316,15 @@ func CountryOf(storedPhone string) string {
 	}
 	if len(d) == 12 && strings.HasPrefix(d, "57") {
 		return "co"
+	}
+	if len(d) == 12 && strings.HasPrefix(d, "54") {
+		return "ar"
+	}
+	if len(d) == 11 && strings.HasPrefix(d, "56") {
+		return "cl"
+	}
+	if len(d) == 11 && strings.HasPrefix(d, "51") {
+		return "pe"
 	}
 	return "br"
 }

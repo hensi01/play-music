@@ -600,7 +600,7 @@ async function renderHome(container) {
   try {
     const [home, rec, albums, artists, allSongs] = await Promise.all([
       endpoints.home(),
-      auth.user ? endpoints.recommendations().catch(() => ({ songs: [], artists: [], tastes: [] })) : Promise.resolve({ songs: [], artists: [], tastes: [] }),
+      endpoints.recommendations().catch(() => ({ songs: [], artists: [], tastes: [] })),
       endpoints.albums().catch(() => []),
       endpoints.artists().catch(() => []),
       endpoints.songs().catch(() => []),
@@ -646,7 +646,6 @@ async function renderHome(container) {
 }
 
 async function renderRecommendations(container) {
-  if (!auth.user) return guestAuthNotice(container, 'Para você')
   container.innerHTML = ''
   container.append(spinner())
   try {
@@ -1390,7 +1389,7 @@ async function renderDownloads(container) {
     const page = el('div', { class: 'page-padding' }, el('h1', { class: 'page-title' }, 'Downloads'), el('p', { class: 'detail-meta' }, 'Downloads iniciados nesta conta'))
     if (!entries.length) page.append(emptyState('Nenhum download iniciado ainda.'))
     else page.append(el('div', { class: 'track-list' }, ...entries.map(entry => el('div', { class: 'download-history-row' },
-      el('div', {}, el('p', { class: 'track-title' }, entry.title), el('p', { class: 'track-artist' }, `${entry.artist || 'Desconhecido'} · ${new Date(entry.downloadedAt).toLocaleString('pt-BR')}`)), entry.id ? downloadButton(entry) : el('span', { class: 'track-artist' }, 'Indisponível')))))
+      el('div', {}, el('p', { class: 'track-title' }, entry.title), el('p', { class: 'track-artist' }, `${entry.artist || 'Desconhecido'} · ${new Date(entry.downloadedAt).toLocaleString(COUNTRIES[selectedCountry]?.locale || 'pt-BR')}`)), entry.id ? downloadButton(entry) : el('span', { class: 'track-artist' }, 'Indisponível')))))
     container.innerHTML = ''; container.append(el('div', { class: 'page' }, page))
   } catch (err) { renderError(container, err) }
 }
@@ -1699,7 +1698,7 @@ async function renderSettings(container) {
       el('h2', {}, 'Conta'),
       el('p', { class: 'settings-text' },
         'Telefone: ',
-        el('strong', {}, formatPhoneDisplay(auth.user?.phone ?? '')),
+        el('strong', {}, formatPhoneDisplay(auth.user?.phone ?? '', auth.user?.country)),
       ),
     )
     const playlistsCard = el('section', { class: 'settings-card' }, el('h2', {}, 'Playlists'))
@@ -1748,7 +1747,7 @@ async function renderSettings(container) {
     el('p', { class: 'settings-text' },
       'Conectado como ',
       el('strong', {}, auth.user?.name ?? ''),
-      ` (${auth.user?.username ? '@' + auth.user.username : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone) : '')})`,
+      ` (${auth.user?.username ? '@' + auth.user.username : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone, auth.user.country) : '')})`,
     ),
     el(
       'div',
@@ -1801,6 +1800,10 @@ let guestLoginOpen = false
 let selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
 setGuestCountry(selectedCountry)
 let draftPhone = ''
+
+if (!window.__pmPlatform.onAdminLogin() && ['/', '/index.html'].includes(window.location.pathname)) {
+  window.history.replaceState({}, '', `/${selectedCountry}${window.location.search}${window.location.hash}`)
+}
 
 function openLoginScreen(mode = 'client') {
   if (player.getPlayerState().fullScreen) {
@@ -1855,17 +1858,11 @@ function selectCountrySlug(code, rawPhoneOverride = null) {
   } else if (draftPhone) {
     draftPhone = phoneMask(draftPhone, selectedCountry)
   }
-  if (!auth.user && changed) {
-    libData = null
-    libLoading = false
-    searchResults = null
-    player.clearSession()
-  }
-  const targetPath = `/${selectedCountry}`
-  if (window.location.pathname !== targetPath) {
-    window.history.pushState({}, '', targetPath)
-  }
+  if (changed) clearCountryScopedState()
+  const targetPath = `/${selectedCountry}${window.location.search}${window.location.hash}`
+  if (window.location.pathname !== `/${selectedCountry}`) window.history.pushState({}, '', targetPath)
   render()
+  if (auth.user && changed) void loadPlaylists()
 }
 
 function renderLogin(container) {
@@ -2000,7 +1997,6 @@ function renderLogin(container) {
         ),
         form,
         guestBackBtn,
-        el('a', { class: 'login-admin-link', href: '/admin/login' }, 'Acesso administrativo'),
       ),
     ),
   )
@@ -2046,6 +2042,16 @@ function renderAdminLogin(container) {
 
 let playlistsCache = []
 let menuOpen = false
+
+function clearCountryScopedState() {
+  sessionEpoch++
+  libData = null
+  libLoading = false
+  playlistsCache = []
+  searchSeq++
+  searchResults = null
+  player.clearSession()
+}
 
 async function loadPlaylists() {
   if (!getToken() || !auth.user) return
@@ -2120,7 +2126,7 @@ function sidebarContent(onNavigate) {
             { class: 'sidebar-user' },
             el('div', { class: 'sidebar-user-info' },
               el('p', { class: 'sidebar-user-name' }, auth.user?.name ?? auth.user?.username ?? ''),
-              el('p', { class: 'sidebar-user-handle' }, auth.user?.username ? `@${auth.user.username}` : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone) : '')),
+              el('p', { class: 'sidebar-user-handle' }, auth.user?.username ? `@${auth.user.username}` : (auth.user?.phone ? formatPhoneDisplay(auth.user.phone, auth.user.country) : '')),
             ),
             el('div', { style: 'display:flex;gap:4px' },
               el('button', { class: 'icon-btn', 'aria-label': 'Configurações', onclick: () => { onNavigate?.(); navigate('/settings') } }, icon('settings')),
@@ -2488,6 +2494,8 @@ function notificationInbox() {
 // ---------- Render ----------
 
 function render() {
+  const interfaceCountry = COUNTRIES[selectedCountry] || COUNTRIES.br
+  document.documentElement.lang = interfaceCountry.lang === 'es' ? 'es' : 'pt-BR'
   if (auth.loading) {
     root.innerHTML = ''
     root.append(el('div', { class: 'loading-screen' }, icon('music'), 'Carregando…'))
@@ -2757,13 +2765,9 @@ window.addEventListener('popstate', () => {
   const changed = selectedCountry !== nextCountry
   selectedCountry = nextCountry
   setGuestCountry(selectedCountry)
-  if (!auth.user && changed) {
-    libData = null
-    libLoading = false
-    searchResults = null
-    player.clearSession()
-  }
+  if (changed) clearCountryScopedState()
   render()
+  if (auth.user && changed) void loadPlaylists()
 })
 window.addEventListener('hashchange', render)
 window.addEventListener(RERENDER_EVENT, render)

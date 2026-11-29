@@ -71,7 +71,7 @@ func (s *Server) routes() []route {
 		// Account.
 		{"GET /api/me", requireAuth(s.handleMe)},
 		{"GET /api/settings", optionalAuth(s.handleSettings)},
-		{"GET /api/recommendations", requireAuth(s.handleRecommendations)},
+		{"GET /api/recommendations", optionalAuth(s.handleRecommendations)},
 		{"POST /api/me/listens", requireAuth(s.handleQualifiedListen)},
 		{"GET /api/queue", requireAuth(s.handleGetQueue)},
 		{"PUT /api/queue", requireAuth(s.handleSaveQueue)},
@@ -207,7 +207,14 @@ func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 				}
 				ctx = context.WithValue(ctx, ctxUserID, claims.UserID)
 				if !claims.IsAdmin {
-					if country := phone.CountryOf(claims.Phone); country != "" {
+					country := guestCountryFromRequest(r)
+					if country == "" {
+						country = claims.Country
+					}
+					if country == "" {
+						country = phone.CountryOf(claims.Phone)
+					}
+					if country != "" {
 						ctx = store.WithCountry(ctx, country)
 					}
 				}
@@ -247,7 +254,14 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
 		if !claims.IsAdmin {
-			if country := phone.CountryOf(claims.Phone); country != "" {
+			country := guestCountryFromRequest(r)
+			if country == "" {
+				country = claims.Country
+			}
+			if country == "" {
+				country = phone.CountryOf(claims.Phone)
+			}
+			if country != "" {
 				ctx = store.WithCountry(ctx, country)
 			}
 		}

@@ -27,7 +27,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	u, err := s.store.GetUserByPhone(ctx, normalized)
+	country, err := phone.CountryCodeForInput(req.Country, req.Phone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	u, err := s.store.GetUserByPhone(ctx, normalized, country)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		handleStoreError(w, err)
 		return
@@ -41,13 +46,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		handleStoreError(w, err)
 		return
 	}
-	u = &model.User{ID: store.NewID(), Phone: normalized, Name: normalized}
+	u = &model.User{ID: store.NewID(), Phone: normalized, Country: country, Name: normalized}
 	if err = s.store.CreateUser(ctx, u, hash, nil); err != nil {
 		handleStoreError(w, err)
 		return
 	}
 
-	token, err := s.auth.Sign(model.User{ID: u.ID, Phone: u.Phone, Name: u.Name})
+	token, err := s.auth.Sign(model.User{ID: u.ID, Phone: u.Phone, Country: u.Country, Name: u.Name})
 	if err != nil {
 		handleStoreError(w, err)
 		return

@@ -245,7 +245,7 @@ async function renderUsers(wrap, seq) {
         { class: 'admin-row' },
         el('div', { class: 'admin-row-main' },
           el('p', { class: 'admin-row-title' }, u.name, u.isAdmin ? el('span', { class: 'badge' }, 'Admin') : null),
-          el('p', { class: 'admin-row-sub' }, u.isAdmin ? `@${u.username}` : (u.phone ? formatPhoneDisplay(u.phone) : '')),
+          el('p', { class: 'admin-row-sub' }, u.isAdmin ? `@${u.username}` : (u.phone ? formatPhoneDisplay(u.phone, u.country) : '')),
         ),
         el('div', { class: 'admin-row-actions' },
           el('button', { class: 'icon-btn', 'aria-label': 'Editar', onclick: () => userForm(u) }, '✎'),
@@ -260,7 +260,9 @@ async function renderUsers(wrap, seq) {
 function userForm(existing) {
   const isEdit = !!existing
   let isAdmin = !!existing?.isAdmin
-  let selectedCountry = existing && !existing.isAdmin ? detectCountryFromPhone(existing.phone) : 'br'
+  let selectedCountry = existing && !existing.isAdmin
+    ? (COUNTRIES[existing.country] ? existing.country : detectCountryFromPhone(existing.phone))
+    : 'br'
   const initialCountry = COUNTRIES[selectedCountry] || COUNTRIES.br
   const nameInput = el('input', { class: 'form-input', type: 'text', placeholder: 'Nome', value: existing?.name ?? '', autocomplete: 'name' })
   const countrySelect = el(
@@ -722,11 +724,13 @@ async function renderSongs(wrap, seq, view, refresh) {
             el('p', { class: 'admin-row-sub' }, [song.artist || 'Desconhecido', song.format, fmtDuration(song.duration)].filter(Boolean).join(' • ')),
             el('p', { class: 'admin-row-sub' }, 'Criada em ' + createdAt),
             el('div', { class: 'admin-chips' }, ...cats.map((name) => el('span', { class: 'chip' }, name))),
+            el('div', { class: 'admin-chips' }, ...(song.global ? [el('span', { class: 'chip' }, 'Global')] : (song.countries ?? []).map((code) => el('span', { class: 'chip' }, COUNTRIES[code]?.name ?? code)))),
           ),
         ),
         el('div', { class: 'admin-row-actions' },
           el('button', { class: 'btn-secondary', onclick: () => uploadSongPhoto(song) }, 'Enviar foto'),
           el('button', { class: 'btn-secondary', onclick: () => removeSongPhoto(song) }, 'Remover foto'),
+          el('button', { class: 'btn-secondary', onclick: () => editSongCountries(song, refresh) }, 'Países'),
           deleteButton,
         ),
       ),
@@ -796,6 +800,63 @@ async function renderSongs(wrap, seq, view, refresh) {
   }
 }
 
+function editSongCountries(song, refresh) {
+  const globalBox = el('input', { type: 'checkbox', checked: !!song.global })
+  const countryBoxes = Object.values(COUNTRIES).map((country) => {
+    const input = el('input', { type: 'checkbox', value: country.code, checked: (song.countries ?? []).includes(country.code) })
+    input.disabled = globalBox.checked
+    return el('label', { class: 'country-assignment-option' }, input, `${country.name} (${country.dial})`)
+  })
+  const status = el('p', { class: 'login-error', role: 'status' })
+  const save = el('button', { class: 'btn-accent', type: 'button' }, 'Salvar')
+  const overlay = mountModal('modal modal-upload',
+    el('h3', {}, 'Disponibilidade da música'),
+    el('p', { class: 'upload-info' }, song.title),
+    el('label', { class: 'country-assignment-option' }, globalBox, 'Disponibilizar globalmente'),
+    el('div', { class: 'country-assignment-list' }, ...countryBoxes),
+    status,
+    el('div', { class: 'modal-actions' }, save, el('button', { class: 'btn-secondary', type: 'button', onclick: () => overlay.remove() }, 'Cancelar')),
+  )
+  globalBox.addEventListener('change', () => countryBoxes.forEach((label) => { label.firstElementChild.disabled = globalBox.checked }))
+  save.addEventListener('click', async () => {
+    const countries = countryBoxes.filter((label) => label.firstElementChild.checked).map((label) => label.firstElementChild.value)
+    if (!globalBox.checked && countries.length === 0) {
+      status.textContent = 'Selecione ao menos um país ou disponibilize globalmente.'
+      return
+    }
+    save.disabled = true
+    try {
+      await endpoints.admin.updateSongCountries(song.id, countries, globalBox.checked)
+      overlay.remove()
+      refresh()
+    } catch (err) {
+      status.textContent = err.message
+      save.disabled = false
+    }
+  })
+}
+
+function countryAssignmentControl() {
+  const globalBox = el('input', { type: 'checkbox', checked: true })
+  const options = Object.values(COUNTRIES).map((country) => {
+    const input = el('input', { type: 'checkbox', value: country.code, disabled: true })
+    return el('label', { class: 'country-assignment-option' }, input, country.name)
+  })
+  globalBox.addEventListener('change', () => options.forEach((label) => { label.firstElementChild.disabled = globalBox.checked }))
+  const node = el('div', { class: 'country-assignment-control' },
+    el('label', { class: 'country-assignment-option' }, globalBox, 'Disponibilizar globalmente'),
+    el('div', { class: 'country-assignment-list' }, ...options),
+  )
+  return {
+    node,
+    appendTo(formData) {
+      formData.append('global', String(globalBox.checked))
+      if (!globalBox.checked) for (const label of options) if (label.firstElementChild.checked) formData.append('countries', label.firstElementChild.value)
+    },
+    valid() { return globalBox.checked || options.some((label) => label.firstElementChild.checked) },
+  }
+}
+
 // mountModal builds a modal shell (backdrop plus centred panel) from its innards
 // and attaches it. Clicking the backdrop dismisses it; the panel must stop the
 // click only if it needs to, which none do. Returns the overlay so callers can
@@ -848,6 +909,7 @@ function uploadForm() {
     el('option', { value: '' }, 'Sem categoria'),
     ...adminState.categories.map((c) => el('option', { value: c.id }, c.name)),
   )
+  const assignment = countryAssignmentControl()
   const photoInput = el('input', { class: 'upload-file-input', type: 'file', accept: 'image/*' })
   const photoLabel = el('span', {}, 'Adicionar foto da música')
   const photoDrop = el(
@@ -876,6 +938,7 @@ function uploadForm() {
       field('Artista (opcional)', artistInput),
     ),
     field('Categoria', catSelect),
+    field('Disponibilidade por país', assignment.node),
     el('div', { class: 'modal-section-label' }, 'Foto da música (opcional)'),
     photoDrop,
     photoInput,
@@ -894,12 +957,17 @@ function uploadForm() {
       dropzone.classList.add('error')
       return
     }
+    if (!assignment.valid()) {
+      statusEl.textContent = 'Selecione ao menos um país ou disponibilize globalmente.'
+      return
+    }
     const fd = new FormData()
     fd.append('song', file)
     if (titleInput.value.trim()) fd.append('title', titleInput.value.trim())
     if (artistInput.value.trim()) fd.append('artist', artistInput.value.trim())
     if (catSelect.value) fd.append('categoryId', catSelect.value)
     if (photoInput.files[0]) fd.append('photo', photoInput.files[0])
+    assignment.appendTo(fd)
 
     submitBtn.disabled = true
     submitBtn.textContent = 'Enviando…'
@@ -968,6 +1036,7 @@ function uploadFolderForm() {
     el('option', { value: '' }, 'Selecione a categoria…'),
     ...adminState.categories.map((c) => el('option', { value: c.id }, c.name)),
   )
+  const assignment = countryAssignmentControl()
   catSelect.addEventListener('change', updateStartBtn)
 
   const statusEl = el('p', { class: 'login-error' })
@@ -987,6 +1056,8 @@ function uploadFolderForm() {
     fileInput,
     el('div', { class: 'modal-section-label' }, 'Categoria das músicas'),
     catSelect,
+    el('div', { class: 'modal-section-label' }, 'Disponibilidade por país'),
+    assignment.node,
     el('p', { class: 'upload-info' }, 'Todas as músicas da pasta entram nesta categoria. Título, artista e capa embutida vêm das tags do arquivo.'),
     statusEl,
     progressWrap,
@@ -998,7 +1069,7 @@ function uploadFolderForm() {
   )
 
   function updateStartBtn() {
-    startBtn.disabled = selected.length === 0 || !catSelect.value
+    startBtn.disabled = selected.length === 0 || !catSelect.value || !assignment.valid()
   }
 
   async function start() {
@@ -1009,6 +1080,11 @@ function uploadFolderForm() {
     }
     if (!catSelect.value) {
       statusEl.textContent = 'Escolha uma categoria para as músicas.'
+      statusEl.classList.add('login-error')
+      return
+    }
+    if (!assignment.valid()) {
+      statusEl.textContent = 'Selecione ao menos um país ou disponibilize globalmente.'
       statusEl.classList.add('login-error')
       return
     }
@@ -1030,6 +1106,7 @@ function uploadFolderForm() {
       const fd = new FormData()
       fd.append('song', f)
       fd.append('categoryId', catSelect.value)
+      assignment.appendTo(fd)
       try {
         await endpoints.admin.uploadSong(fd)
         ok++
