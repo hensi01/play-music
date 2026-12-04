@@ -2295,6 +2295,24 @@ select optgroup {
   height: 44px;
 }
 
+/* Keep the download button on the same optical row as the queue button: same
+   44px square target and vertically centred inside the actions group. */
+.fullscreen-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fullscreen-top .download-button {
+  width: 44px;
+  height: 44px;
+}
+
+.fullscreen-top .download-button svg {
+  width: 18px;
+  height: 18px;
+}
+
 .fullscreen-content {
   display: flex;
   flex: 1;

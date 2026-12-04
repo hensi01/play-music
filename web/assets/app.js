@@ -2390,7 +2390,7 @@ function fullscreenPlayer(refs) {
         el('button', { class: 'icon-btn', 'aria-label': 'Fechar', onclick: closeFullscreen }, icon('chevronDown')),
         el(
           'div',
-          { style: 'display:flex;gap:8px' },
+          { class: 'fullscreen-actions' },
           downloadButton(current),
           el('button', { class: 'icon-btn', 'aria-label': 'Fila', onclick: () => { closeFullscreen(); navigate('/queue') } }, icon('list')),
         ),
