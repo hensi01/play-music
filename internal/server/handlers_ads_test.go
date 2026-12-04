@@ -41,6 +41,9 @@ func TestValidateAds(t *testing.T) {
 		{"query", "https://ads.nuvexaia.online/embed/a?x=1", 30, 1},
 		{"duration", "https://ads.nuvexaia.online/embed/a", 0, 1},
 		{"frequency", "https://ads.nuvexaia.online/embed/a", 30, 101},
+		{"html on the host", "https://ads.nuvexaia.online/", 30, 1},
+		{"image on another host", "https://cdn.example.com/banner.png", 30, 1},
+		{"file without an image extension", "https://ads.nuvexaia.online/uploads/banner", 30, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -53,6 +56,60 @@ func TestValidateAds(t *testing.T) {
 	valid.Ads = append(valid.Ads, valid.Ads[0])
 	if err := validateAds(&valid, testAdHost); err == nil {
 		t.Fatal("duplicate ad accepted")
+	}
+}
+
+// TestValidateAdsAcceptsDirectImage covers the second accepted shape: a plain
+// image file on the partner's host, which the player shows without asking the
+// partner for a creative.
+func TestValidateAdsAcceptsDirectImage(t *testing.T) {
+	for _, u := range []string{
+		"https://" + testAdHost + "/uploads/banner.png",
+		"https://" + testAdHost + "/api-anuncios/ads/foto.webp?X-Amz-Signature=abc",
+		"https://" + testAdHost + "/media/campanha.JPG",
+	} {
+		c := adConfig{Frequency: 1, Ads: []adEntry{{Name: "Imagem", EmbedURL: u, Duration: 10}}}
+		if err := validateAds(&c, testAdHost); err != nil {
+			t.Fatalf("%s rejected: %v", u, err)
+		}
+		a := c.Ads[0]
+		if a.Kind != adKindImage {
+			t.Fatalf("%s kind = %q", u, a.Kind)
+		}
+		if !strings.HasPrefix(a.ID, "img-") || !adID.MatchString(a.ID) {
+			t.Fatalf("%s id = %q, not a valid counter id", u, a.ID)
+		}
+		if a.EmbedURL != u {
+			t.Fatalf("%s rewritten to %q; a signed image must keep its query", u, a.EmbedURL)
+		}
+	}
+}
+
+// TestValidateAdsImageIDsAreDistinct proves two different files never share a
+// counter, which would merge their delivery numbers.
+func TestValidateAdsImageIDsAreDistinct(t *testing.T) {
+	first := adConfig{Frequency: 1, Ads: []adEntry{{Name: "A", EmbedURL: "https://" + testAdHost + "/a.png", Duration: 5}}}
+	second := adConfig{Frequency: 1, Ads: []adEntry{{Name: "B", EmbedURL: "https://" + testAdHost + "/b.png", Duration: 5}}}
+	if err := validateAds(&first, testAdHost); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAds(&second, testAdHost); err != nil {
+		t.Fatal(err)
+	}
+	if first.Ads[0].ID == second.Ads[0].ID {
+		t.Fatal("two images share a counter id")
+	}
+}
+
+// TestValidateAdsEmbedKeepsItsID guards the counter across a re-save: the embed
+// id is stable, so delivery numbers stay attached to the creative being edited.
+func TestValidateAdsEmbedKeepsItsID(t *testing.T) {
+	c := adConfig{Frequency: 1, Ads: []adEntry{{Name: "A", EmbedURL: "https://" + testAdHost + "/embed/abc-1", Duration: 5}}}
+	if err := validateAds(&c, testAdHost); err != nil {
+		t.Fatal(err)
+	}
+	if c.Ads[0].ID != "abc-1" || c.Ads[0].Kind != adKindEmbed {
+		t.Fatalf("id = %q kind = %q", c.Ads[0].ID, c.Ads[0].Kind)
 	}
 }
 
@@ -158,6 +215,23 @@ func TestProbeAdsReportsFirstDeadIndex(t *testing.T) {
 	}
 	dead := s.probeAds(context.Background(), "br", ads)
 	if len(dead) != 1 || dead[0].Index != 1 || dead[0].Name != "Morto" {
+		t.Fatalf("dead = %+v", dead)
+	}
+}
+
+// TestProbeAdsChecksDirectImageWithHead proves a direct image is probed as the
+// file it is, not as a partner creative id: the question "is it still there?"
+// is answered by the image address itself.
+func TestProbeAdsChecksDirectImageWithHead(t *testing.T) {
+	stub := &probeStub{missing: map[string]bool{"gone.png": true}}
+	withProbeClient(t, stub)
+	s := &Server{cfg: &config.Config{AdsHost: testAdHost}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ads := []adEntry{
+		{Name: "Arquivo", Kind: adKindImage, EmbedURL: "https://" + testAdHost + "/uploads/foto.png"},
+		{Name: "Sumiu", Kind: adKindImage, EmbedURL: "https://" + testAdHost + "/uploads/gone.png"},
+	}
+	dead := s.probeAds(context.Background(), "br", ads)
+	if len(dead) != 1 || dead[0].Index != 1 || dead[0].Name != "Sumiu" {
 		t.Fatalf("dead = %+v", dead)
 	}
 }

@@ -22,7 +22,11 @@ export const AD_SKIP_AFTER = 5
 export function showAd(ad, onDone, onPlaybackState = () => {}, onEvent = () => {}, opts = {}) {
   const count = opts.count !== false
   const embed = new URL(ad.embedUrl)
-  const id = embed.pathname.split('/').pop()
+  // A direct image is its own creative: the URL is the file, there is no
+  // partner lookup to make. Everything else comes from the /embed/<id> page,
+  // whose id the partner API is asked about.
+  const directImage = ad.kind === 'image'
+  const id = directImage ? String(ad.id || embed.pathname.split('/').pop()) : embed.pathname.split('/').pop()
   // One id per playback. The caller may supply it so its own bookkeeping (the
   // local counter mirror) uses the same value the partner receives.
   const instanceId = ad.instanceId || createInstanceId()
@@ -51,6 +55,12 @@ export function showAd(ad, onDone, onPlaybackState = () => {}, onEvent = () => {
 
   const event = (type) => {
     if (!count) return Promise.resolve()
+    // A direct image has no partner record to report to: our own counter is the
+    // only one, so the local mirror is written directly.
+    if (directImage) {
+      try { onEvent(type) } catch { /* counter mirroring must not break playback */ }
+      return Promise.resolve()
+    }
     return fetch(`${embed.origin}/api/v1/events`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -161,9 +171,15 @@ export function showAd(ad, onDone, onPlaybackState = () => {}, onEvent = () => {
     overlay.dataset.adState = 'loading'
     status.textContent = say('ad.loading')
     try {
-      const response = await fetch(`${embed.origin}/api/v1/ads/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(15000) })
-      if (!response.ok) throw new Error(say('ad.unavailable'))
-      const data = await response.json()
+      let data
+      if (directImage) {
+        if (embed.protocol !== 'https:') throw new Error(say('ad.mediaInvalid'))
+        data = { id, kind: 'image', mediaUrl: embed.href, altText: ad.name || '' }
+      } else {
+        const response = await fetch(`${embed.origin}/api/v1/ads/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(15000) })
+        if (!response.ok) throw new Error(say('ad.unavailable'))
+        data = await response.json()
+      }
       if (destroyed) return
       if (!['image', 'video', 'audio'].includes(data.kind) || !data.mediaUrl || data.id !== id) throw new Error(say('ad.invalid'))
       // The partner is authoritative about the creative's language: the admin

@@ -155,7 +155,7 @@ async function renderAds(wrap, seq) {
     'aria-label': 'Músicas entre anúncios',
   })
   const name = el('input', { class: 'form-input', placeholder: 'Nome do anúncio', maxlength: '120', 'aria-label': 'Nome do anúncio' })
-  const embed = el('textarea', { class: 'form-input', placeholder: 'Cole o código iframe ou o endereço do anúncio', 'aria-label': 'Código iframe ou endereço' })
+  const embed = el('textarea', { class: 'form-input', placeholder: 'Cole o endereço do anúncio (…/embed/ID) ou o endereço de uma imagem no mesmo host', 'aria-label': 'Endereço do anúncio ou da imagem' })
   const duration = el('input', { class: 'form-input', type: 'number', min: '1', max: '3600', value: '30', 'aria-label': 'Duração em segundos' })
   const active = el('input', { type: 'checkbox' }); active.checked = true
   const list = el('div', { class: 'admin-table' })
@@ -189,9 +189,13 @@ async function renderAds(wrap, seq) {
       adSavePending = endpoints.admin.saveAds(country, { frequency: config.frequency, ads: config.ads })
       const saved = await adSavePending
       // Adopt the server's normalized document (trimmed names, normalized URLs,
-      // counters) so the list never shows something different from what is stored.
+      // the kind/id it derived from the address) so the list never shows
+      // something different from what is stored. The delivery counters are not
+      // part of a PUT response, so the ones already on screen are kept.
+      const counters = new Map(config.ads.map((ad) => [ad.embedUrl, ad.stats]))
       config.frequency = saved.frequency
       config.configured = saved.configured
+      config.ads = (saved.ads || []).map((ad) => ({ ...ad, stats: counters.get(ad.embedUrl) || ad.stats }))
       return saved
     } finally {
       adSavePending = null
@@ -251,7 +255,7 @@ async function renderAds(wrap, seq) {
       list.append(el('div', { class: 'admin-row' },
         el('div', { class: 'admin-row-main' },
           el('p', { class: 'admin-row-title' }, ad.name),
-          el('p', { class: 'admin-row-sub' }, `${ad.duration} s · ${ad.active ? 'Ativo' : 'Inativo'} · ${stats.impressions} impressões · ${stats.clicks} cliques`)),
+          el('p', { class: 'admin-row-sub' }, `${ad.kind === 'image' ? 'Imagem' : 'Player'} · ${ad.duration} s · ${ad.active ? 'Ativo' : 'Inativo'} · ${stats.impressions} impressões · ${stats.clicks} cliques`)),
         el('div', { class: 'admin-row-actions' }, edit, toggle, remove)))
     })
   }
@@ -278,7 +282,7 @@ async function renderAds(wrap, seq) {
     markField('')
     try { await save(); draw(); void refreshStats(); status.textContent = 'Frequência salva.' } catch (err) { markField(err.field); status.textContent = err.message }
   } }, 'Salvar frequência')
-  // Preview plays the current form entry inside the real overlay, so an admin
+  // preview plays the current form entry inside the real overlay, so an admin
   // can check the creative without waiting for a song to end on a listener.
   const preview = el('button', { class: 'btn-secondary', type: 'button', onclick: async () => {
     let value = embed.value.trim()
@@ -286,15 +290,21 @@ async function renderAds(wrap, seq) {
     if (!value) { status.textContent = 'Cole o endereço do anúncio para visualizar.'; markField('ads.0.embedUrl'); return }
     markField('')
     status.textContent = 'Carregando prévia…'
+    // A direct image is the creative itself, so the preview needs no embed id.
+    let image = false
+    try { image = /\.(jpe?g|png|webp|gif|avif)$/i.test(new URL(value, window.location.href).pathname) } catch { /* let previewAd report a bad address */ }
+    const entry = image
+      ? { name: name.value.trim() || 'Prévia', kind: 'image', embedUrl: value, duration: Number(duration.value) || 30 }
+      : { name: name.value.trim() || 'Prévia', embedUrl: value, duration: Number(duration.value) || 30 }
     try {
-      await previewAd({ name: name.value.trim() || 'Prévia', embedUrl: value, duration: Number(duration.value) || 30 })
+      await previewAd(entry)
       status.textContent = 'Prévia encerrada.'
     } catch (err) { status.textContent = err.message }
   } }, 'Visualizar anúncio')
   const countryName = COUNTRIES[country]?.name ?? country
   wrap.append(
     el('h2', {}, 'Anúncios entre músicas'),
-    el('p', { class: 'settings-text' }, 'Cada país tem sua própria lista de anúncios.'),
+    el('p', { class: 'settings-text' }, 'Cada país tem sua própria lista de anúncios. Aceita o endereço do player do parceiro (…/embed/ID) ou o endereço de uma imagem JPG, PNG, WebP, GIF ou AVIF no mesmo host.'),
     el('label', { class: 'settings-text' }, 'País', countrySelect),
     el('p', {}, `Quantidade de músicas entre anúncios (${countryName}):`),
     el('p', { class: 'settings-text' }, 'Deixe vazio para não exibir anúncios neste país.'),

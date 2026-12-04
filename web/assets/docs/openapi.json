@@ -4390,7 +4390,16 @@
                           },
                           "embedUrl": {
                             "type": "string",
-                            "format": "uri"
+                            "format": "uri",
+                            "description": "Player do parceiro (`https://<ND_ADS_HOST>/embed/<id>`) ou arquivo de imagem no mesmo host."
+                          },
+                          "id": {
+                            "type": "string",
+                            "description": "Identificador do criativo no contador local. Derivado do endereço; não precisa ser enviado."
+                          },
+                          "kind": {
+                            "type": "string",
+                            "description": "`embed` para o player do parceiro; `image` para um arquivo de imagem direto. Ausente em configurações antigas."
                           },
                           "duration": {
                             "type": "integer",
@@ -4588,7 +4597,16 @@
                           },
                           "embedUrl": {
                             "type": "string",
-                            "format": "uri"
+                            "format": "uri",
+                            "description": "Player do parceiro (`https://<ND_ADS_HOST>/embed/<id>`) ou arquivo de imagem no mesmo host."
+                          },
+                          "id": {
+                            "type": "string",
+                            "description": "Identificador do criativo no contador local. Derivado do endereço; não precisa ser enviado."
+                          },
+                          "kind": {
+                            "type": "string",
+                            "description": "`embed` para o player do parceiro; `image` para um arquivo de imagem direto. Ausente em configurações antigas."
                           },
                           "duration": {
                             "type": "integer",
@@ -4669,7 +4687,7 @@
       },
       "put": {
         "summary": "Atualizar anúncios",
-        "description": "Grava a configuração inteira de um país. Os endereços precisam apontar para o host do parceiro (`ND_ADS_HOST`) em `/embed/<id>`. Ao salvar, o servidor confere no parceiro se cada criativo ainda existe: um criativo excluído/desativado é rejeitado, mas uma falha de rede apenas é registrada e não bloqueia a gravação (`ND_ADS_VERIFY_DISABLED` desliga a conferência).",
+        "description": "Grava a configuração inteira de um país. Os endereços precisam apontar para o host do parceiro (`ND_ADS_HOST`), em `/embed/<id>` (player) ou direto para um arquivo de imagem (`.jpg`, `.png`, `.webp`, `.gif`, `.avif`). Ao salvar, o servidor confere no parceiro se cada criativo ainda existe: um criativo excluído/desativado é rejeitado, mas uma falha de rede apenas é registrada e não bloqueia a gravação (`ND_ADS_VERIFY_DISABLED` desliga a conferência).",
         "operationId": "put_api_admin_ads",
         "tags": [
           "Anúncios"
@@ -4734,7 +4752,16 @@
                           },
                           "embedUrl": {
                             "type": "string",
-                            "format": "uri"
+                            "format": "uri",
+                            "description": "Player do parceiro (`https://<ND_ADS_HOST>/embed/<id>`) ou arquivo de imagem no mesmo host."
+                          },
+                          "id": {
+                            "type": "string",
+                            "description": "Identificador do criativo no contador local. Derivado do endereço; não precisa ser enviado."
+                          },
+                          "kind": {
+                            "type": "string",
+                            "description": "`embed` para o player do parceiro; `image` para um arquivo de imagem direto. Ausente em configurações antigas."
                           },
                           "duration": {
                             "type": "integer",
@@ -4830,7 +4857,8 @@
                         },
                         "embedUrl": {
                           "type": "string",
-                          "format": "uri"
+                          "format": "uri",
+                          "description": "Player do parceiro (`https://<ND_ADS_HOST>/embed/<id>`) ou arquivo de imagem no mesmo host."
                         },
                         "duration": {
                           "type": "integer",

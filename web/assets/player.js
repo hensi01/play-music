@@ -74,7 +74,9 @@ function resumeCurrent() {
 // the ad already played and playback must never wait on a counter.
 function reportAdEvent(ad, type) {
   if (!ad?.embedUrl) return
-  const id = String(ad.embedUrl).split('/').pop()
+  // A direct image carries its own counter id (a digest of the file address);
+  // an embed creative is identified by the last path segment of /embed/<id>.
+  const id = ad.kind === 'image' && ad.id ? String(ad.id) : String(ad.embedUrl).split('/').pop()
   if (!id) return
   api.post('/api/ads/events', { adId: id, type, instanceId: ad.instanceId })
     .catch(() => undefined)

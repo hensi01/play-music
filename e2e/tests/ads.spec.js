@@ -188,6 +188,28 @@ test('a impressão do anúncio é espelhada no contador local', async ({ page })
   expect(events.filter((e) => e.type === 'click')).toHaveLength(0)
 })
 
+// A direct image is its own creative: the overlay must not ask the partner for
+// a media record, and the local mirror counts under the id the server derived
+// from the file address.
+test('uma imagem direta dispensa o player do parceiro e conta localmente', async ({ page }) => {
+  const events = []
+  const ads = [{ name: 'Banner', kind: 'image', id: 'img-0123456789abcdef', embedUrl: `${adHost}/test.png`, duration: 2 }]
+  await setup(page, [{ title: 'Fila de teste', songs }], 1, { ads, events })
+  const lookups = []
+  await page.route(`${adHost}/api/v1/ads/*`, (route) => {
+    lookups.push(route.request().url())
+    return route.fulfill({ status: 500, json: { error: 'unexpected lookup' } })
+  })
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+
+  await expect(page.locator('.ad-overlay img')).toBeVisible()
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+  expect(lookups).toHaveLength(0)
+  const impressions = events.filter((e) => e.type === 'impression')
+  expect(impressions).toHaveLength(1)
+  expect(impressions[0].adId).toBe('img-0123456789abcdef')
+})
+
 // Two active creatives must alternate, not repeat the first one forever.
 test('dois anúncios se alternam entre as reproduções', async ({ page }) => {
   const ads = [

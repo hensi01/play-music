@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -30,10 +33,39 @@ type adValidationError struct {
 func (e *adValidationError) Error() string { return e.Msg }
 
 type adEntry struct {
+	// ID is the creative's stable identifier. For a partner creative it is the
+	// id in /embed/<id>; for a direct image it is derived from the file URL.
+	// The player echoes it back so the local counter can attribute the view.
+	ID string `json:"id,omitempty"`
+	// Kind is "image" for a direct image file on the partner's host, and empty
+	// (or "embed") for a creative played through the partner's /embed/ page.
+	Kind     string `json:"kind,omitempty"`
 	Name     string `json:"name"`
 	EmbedURL string `json:"embedUrl"`
 	Duration int    `json:"duration"`
 	Active   bool   `json:"active"`
+}
+
+const (
+	adKindEmbed = "embed"
+	adKindImage = "image"
+)
+
+// adImageExt are the formats a browser renders inside <img>. The extension is
+// checked because the partner's host also serves HTML routes: pointing an
+// <img> at /embed/<id> would load a page, not a picture.
+var adImageExt = map[string]bool{
+	".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
+	".gif": true, ".avif": true,
+}
+
+// creativeID is the id under which a creative is counted and reported. Older
+// configurations predate the id field, so the embed URL still answers for them.
+func (a adEntry) creativeID() string {
+	if a.ID != "" {
+		return a.ID
+	}
+	return adEmbedID(a.EmbedURL)
 }
 
 type adConfig struct {
@@ -89,22 +121,45 @@ func validateAds(c *adConfig, host string) error {
 	for i := range c.Ads {
 		a := &c.Ads[i]
 		a.Name = strings.TrimSpace(a.Name)
-		u, err := url.Parse(strings.TrimSpace(a.EmbedURL))
-		if err != nil || u.Scheme != "https" || u.Host != host || u.User != nil ||
-			u.RawQuery != "" || u.Fragment != "" || !strings.HasPrefix(u.Path, "/embed/") {
-			return &adValidationError{
-				Field: fmt.Sprintf("ads.%d.embedUrl", i),
-				Msg:   fmt.Sprintf("Anúncio %d: use o endereço do anúncio em https://%s/embed/…", i+1, host),
-			}
+		raw := strings.TrimSpace(a.EmbedURL)
+		u, err := url.Parse(raw)
+		badURL := &adValidationError{
+			Field: fmt.Sprintf("ads.%d.embedUrl", i),
+			Msg:   fmt.Sprintf("Anúncio %d: use o endereço do anúncio em https://%s/embed/… ou o endereço de uma imagem no mesmo host (JPG, PNG, WebP, GIF ou AVIF).", i+1, host),
 		}
-		id := strings.TrimPrefix(u.Path, "/embed/")
-		switch {
-		case !adID.MatchString(id):
-			return &adValidationError{
-				Field: fmt.Sprintf("ads.%d.embedUrl", i),
-				Msg:   fmt.Sprintf("Anúncio %d: identificador do anúncio inválido.", i+1),
+		if err != nil || u.Scheme != "https" || u.Host != host || u.User != nil || u.Fragment != "" {
+			return badURL
+		}
+		// Two shapes are accepted: the partner's player page, or a direct image
+		// file. The /embed/ page is the creative's own player; an <img> needs a
+		// file, and the extension is how we tell the two apart — the host also
+		// answers HTML routes, and an <img> pointed at one would show nothing.
+		if strings.HasPrefix(u.Path, "/embed/") {
+			if u.RawQuery != "" {
+				return badURL
 			}
-		case seen[id]:
+			id := strings.TrimPrefix(u.Path, "/embed/")
+			if !adID.MatchString(id) {
+				return &adValidationError{
+					Field: fmt.Sprintf("ads.%d.embedUrl", i),
+					Msg:   fmt.Sprintf("Anúncio %d: identificador do anúncio inválido.", i+1),
+				}
+			}
+			a.Kind = adKindEmbed
+			a.ID = id
+			a.EmbedURL = "https://" + host + "/embed/" + id
+		} else if adImageExt[strings.ToLower(path.Ext(u.Path))] {
+			// A direct image keeps its query: the partner's managed media comes
+			// as a signed URL, and the signature is part of the address.
+			a.Kind = adKindImage
+			a.ID = imageID(raw)
+			a.EmbedURL = raw
+		} else {
+			return badURL
+		}
+		seenKey := a.ID
+		switch {
+		case seen[seenKey]:
 			return &adValidationError{
 				Field: fmt.Sprintf("ads.%d.embedUrl", i),
 				Msg:   fmt.Sprintf("Anúncio %d: este anúncio já está na lista.", i+1),
@@ -116,13 +171,21 @@ func validateAds(c *adConfig, host string) error {
 		case a.Duration < 1 || a.Duration > 3600:
 			return &adValidationError{Field: fmt.Sprintf("ads.%d.duration", i), Msg: fmt.Sprintf("Anúncio %d: a duração precisa ficar entre 1 e 3600 segundos.", i+1)}
 		}
-		seen[id] = true
-		a.EmbedURL = "https://" + host + "/embed/" + id
+		seen[seenKey] = true
 	}
 	if c.Ads == nil {
 		c.Ads = []adEntry{}
 	}
 	return nil
+}
+
+// imageID is the counter id of a direct image: a short, stable digest of its
+// address. Two different files never share it, and saving the same address
+// again yields the same id, so the delivery numbers keep pointing at the same
+// creative.
+func imageID(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return "img-" + hex.EncodeToString(sum[:8])
 }
 
 // adEmbedID extracts the creative id from a normalized embed URL.
@@ -231,7 +294,7 @@ func (s *Server) handleAdminAds(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := make([]string, 0, len(c.Ads))
 	for _, a := range c.Ads {
-		ids = append(ids, adEmbedID(a.EmbedURL))
+		ids = append(ids, a.creativeID())
 	}
 	stats, totals, statsErr := s.statsFor(r, country, ids)
 	if statsErr != nil {
@@ -298,11 +361,33 @@ type adHTTPDoer interface {
 // fails the save on a network problem: an unreachable partner says nothing
 // about whether the ad is valid, and blocking the admin there would be worse
 // than saving something that may be dead.
-func (s *Server) adIsLive(ctx context.Context, embedURL string) (bool, error) {
-	host := s.adsHost()
-	id := adEmbedID(embedURL)
+func (s *Server) adIsLive(ctx context.Context, a adEntry) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, adProbeTimeout)
 	defer cancel()
+	// A direct image has no partner record to look up: the URL is the creative,
+	// so a HEAD against it answers the only question that matters — is the file
+	// still there? Only an explicit 404/410 counts as dead.
+	if a.Kind == adKindImage {
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, a.EmbedURL, nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := adHTTPClient.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusOK:
+			return true, nil
+		case http.StatusNotFound, http.StatusGone:
+			return false, nil
+		default:
+			return false, fmt.Errorf("image responded %d", resp.StatusCode)
+		}
+	}
+	host := s.adsHost()
+	id := adEmbedID(a.EmbedURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/api/v1/ads/"+url.PathEscape(id), nil)
 	if err != nil {
 		return false, err
@@ -342,7 +427,7 @@ func (s *Server) probeAds(ctx context.Context, country string, ads []adEntry) []
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			live, err := s.adIsLive(ctx, a.EmbedURL)
+			live, err := s.adIsLive(ctx, a)
 			switch {
 			case err != nil:
 				s.log.Warn("ads: could not verify creative", "country", country, "name", a.Name, "err", err)
@@ -453,7 +538,7 @@ func (s *Server) handleAdEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	known := false
 	for _, a := range c.Ads {
-		if adEmbedID(a.EmbedURL) == in.AdID {
+		if a.creativeID() == in.AdID {
 			known = true
 			break
 		}

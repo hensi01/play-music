@@ -45,7 +45,7 @@ preencha os valores reais):
 | `ND_STREAM_URL_TTL` | Validade das URLs assinadas do MinIO (padrão `1h`, máximo `168h`) |
 | `ND_REDIS_ENABLED`, `ND_REDIS_URL` | Cache opcional de artwork (fallback: disco) |
 | `ND_FRONTEND_BASEURL` | URL base da API vista pelo navegador (injetada em `index.html` → `window.__APP_CONFIG__.baseURL`). Vazia = mesmo domínio do frontend |
-| `ND_ADS_HOST` | Host do parceiro que serve os criativos de anúncio (padrão `ads.nuvexaia.online`). É o único host aceito em `/embed/…` no painel e o destino das chamadas de impressão/clique |
+| `ND_ADS_HOST` | Host do parceiro que serve os criativos de anúncio (padrão `ads.nuvexaia.online`). É o único host aceito no painel, tanto em `/embed/…` (player do parceiro) quanto em uma URL direta de imagem; também é o destino das chamadas de impressão/clique |
 | `ND_ADS_VERIFY_DISABLED` | `true` desliga a conferência "o criativo ainda existe?" feita ao salvar anúncios (útil em redes fechadas e nos testes; padrão `false`) |
 | `ND_SCANNER_SCHEDULE` | Agendamento da varredura (ex.: `@every 1h`) |
 | `ND_SCANNER_DELETE_MISSING` | Remove do catálogo arquivos ausentes após uma listagem completa; padrão `false` para proteger o catálogo ao trocar de bucket |
