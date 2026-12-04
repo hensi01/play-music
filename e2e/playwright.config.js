@@ -7,6 +7,10 @@
 const { defineConfig } = require('playwright/test')
 
 const BASE = process.env.PM_E2E_BASEURL || 'http://localhost:4533'
+// PM_E2E_CHROMIUM points at an already installed Chromium. Without it Playwright
+// downloads its own build, which is not always possible (offline machines, or a
+// browser revision that predates the installed @playwright/test).
+const CHROMIUM = process.env.PM_E2E_CHROMIUM || ''
 
 module.exports = defineConfig({
   testDir: './tests',
@@ -26,6 +30,7 @@ module.exports = defineConfig({
       // The audio element must be allowed to play without a user gesture in
       // the player spec (delegated pointer seek/play assertions).
       args: ['--autoplay-policy=no-user-gesture-required'],
+      ...(CHROMIUM ? { executablePath: CHROMIUM } : {}),
     },
   },
   projects: [

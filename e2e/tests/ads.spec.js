@@ -13,17 +13,24 @@ const video = Buffer.from(
 )
 const adHost = 'https://ads.nuvexaia.online'
 
-async function setup(page, sections, frequency, { kind = 'image', duration = 2 } = {}) {
+async function setup(page, sections, frequency, { kind = 'image', duration = 2, ads, events } = {}) {
   const media = {
     image: { path: '/test.png', contentType: 'image/png', body: image },
     video: { path: '/test.mp4', contentType: 'video/mp4', body: video },
     audio: { path: '/test.wav', contentType: 'audio/wav', body: audio },
   }[kind]
+  // `ads` overrides the single default creative and `events` collects the local
+  // impression/click mirror (POST /api/ads/events) so a test can assert it.
+  const creatives = ads || [{ name: 'Teste', embedUrl: `${adHost}/embed/test`, duration }]
   await page.route('**/api/**', (route) => {
-    switch (new URL(route.request().url()).pathname) {
+    const path = new URL(route.request().url()).pathname
+    switch (path) {
       case '/api/home': return route.fulfill({ json: { sections } })
       case '/api/recommendations': return route.fulfill({ json: { songs: [] } })
-      case '/api/ads': return route.fulfill({ json: { frequency, ads: [{ name: 'Teste', embedUrl: `${adHost}/embed/test`, duration }] } })
+      case '/api/ads': return route.fulfill({ json: { frequency, ads: frequency > 0 ? creatives : [] } })
+      case '/api/ads/events':
+        if (events) events.push(route.request().postDataJSON())
+        return route.fulfill({ status: 204 })
       default: return route.fulfill({ json: [] })
     }
   })
@@ -32,7 +39,10 @@ async function setup(page, sections, frequency, { kind = 'image', duration = 2 }
   await page.route(`${adHost}/**`, (route) => {
     const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type' }
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/v1/ads/test') return route.fulfill({ headers, json: { id: 'test', kind, mediaUrl: `${adHost}${media.path}` } })
+    // Any /api/v1/ads/<id> resolves to the fixture media, so a two-creative
+    // rotation can point at /embed/test and /embed/test-2.
+    const ad = /^\/api\/v1\/ads\/([\w-]+)$/.exec(path)
+    if (ad) return route.fulfill({ headers, json: { id: ad[1], kind, mediaUrl: `${adHost}${media.path}` } })
     if (path === media.path) return route.fulfill({ headers, contentType: media.contentType, body: media.body })
     return route.fulfill({ headers, status: 204 })
   })
@@ -97,5 +107,191 @@ test('anúncio em áudio exibe rótulo visível na tela', async ({ page }) => {
   await expect(overlay).toHaveAttribute('data-ad-state', 'ready')
   await expect(overlay.locator('.ad-audio-label')).toHaveText('Teste')
   await expect(overlay.locator('.ad-audio-label')).toBeVisible()
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+})
+
+// frequency 0 is the server's "never configured" value. It must never be read
+// as the old implicit "one ad per song".
+test('frequência zero não interrompe a reprodução', async ({ page }) => {
+  await setup(page, [{ title: 'Fila de teste', songs }], 0)
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+  await finishTrack(page)
+  await expect(page.locator('.ad-overlay')).toHaveCount(0)
+  await expect.poll(() => currentTrack(page)).toBe(songs[2].id)
+})
+
+// A configuration that cannot be read used to trap the listener behind a retry
+// gate. The gate must open and playback must continue.
+test('falha ao carregar a configuração não trava a reprodução', async ({ page }) => {
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/home') return route.fulfill({ json: { sections: [{ title: 'Fila de teste', songs }] } })
+    if (path === '/api/recommendations') return route.fulfill({ json: { songs: [] } })
+    if (path === '/api/ads') return route.fulfill({ status: 500, json: { error: 'offline' } })
+    return route.fulfill({ json: [] })
+  })
+  await stubArtwork(page)
+  await stubStream(page)
+  await page.goto('/')
+  await page.locator('.card-play').first().click()
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+
+  // The next song starts even though /api/ads failed.
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+  await expect(page.locator('.ad-overlay')).toHaveCount(0)
+  await expect(page.locator('.player-notice')).toBeVisible()
+})
+
+// The overlay must always offer a way out after a few seconds: a full-screen
+// ad with no skip control is an accessibility trap.
+test('o anúncio pode ser pulado depois de alguns segundos', async ({ page }) => {
+  await setup(page, [{ title: 'Fila de teste', songs }], 1, { kind: 'image', duration: 60 })
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+
+  const overlay = page.locator('.ad-overlay')
+  const skip = overlay.locator('.ad-skip')
+  await expect(overlay).toHaveAttribute('data-ad-state', 'ready')
+  // AD_SKIP_AFTER is 5 s, so the control appears on its own; the assertion waits
+  // past the default timeout instead of racing the countdown.
+  await expect(skip).toBeVisible({ timeout: 15_000 })
+  await expect(skip).toHaveText(/Pular/)
+  await skip.click()
+  await expect(overlay).toHaveCount(0)
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+})
+
+// An image never reports a media length, so the configured duration rules; a
+// video shorter than it must end with the file, not freeze on the last frame.
+test('vídeo curto termina quando o arquivo termina', async ({ page }) => {
+  await setup(page, [{ title: 'Fila de teste', songs }], 1, { kind: 'video', duration: 30 })
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+  await expect(page.locator('.ad-overlay')).toHaveAttribute('data-ad-state', 'ready')
+  // The 1s fixture ends well before the configured 30s.
+  await expect.poll(() => currentTrack(page), { timeout: 15_000 }).toBe(songs[1].id)
+  await expect(page.locator('.ad-overlay')).toHaveCount(0)
+})
+
+// The local counter is what the admin panel shows. It must be written once per
+// playback (the server dedupes on instanceId) and carry the creative id.
+test('a impressão do anúncio é espelhada no contador local', async ({ page }) => {
+  const events = []
+  await setup(page, [{ title: 'Fila de teste', songs }], 1, { events })
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+
+  const impressions = events.filter((e) => e.type === 'impression')
+  expect(impressions).toHaveLength(1)
+  expect(impressions[0].adId).toBe('test')
+  // The same instance id the partner received: that is what dedupes a retry.
+  expect(impressions[0].instanceId).toBeTruthy()
+  expect(events.filter((e) => e.type === 'click')).toHaveLength(0)
+})
+
+// Two active creatives must alternate, not repeat the first one forever.
+test('dois anúncios se alternam entre as reproduções', async ({ page }) => {
+  const ads = [
+    { name: 'Primeiro', embedUrl: `${adHost}/embed/test`, duration: 2 },
+    { name: 'Segundo', embedUrl: `${adHost}/embed/test-2`, duration: 2 },
+  ]
+  const served = []
+  await setup(page, [{ title: 'Fila de teste', songs }], 1, { ads })
+  // Record which creative the overlay actually fetched, in order.
+  await page.route(`${adHost}/api/v1/ads/*`, (route) => {
+    served.push(route.request().url().split('/').pop())
+    return route.fulfill({
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      json: { id: route.request().url().split('/').pop(), kind: 'image', mediaUrl: `${adHost}/test.png` },
+    })
+  })
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+  await expect.poll(() => currentTrack(page)).toBe(songs[2].id)
+  expect(served).toEqual(['test', 'test-2'])
+})
+
+// The gate must be visible while the configuration loads: the music stops, so
+// the listener needs to see why.
+test('o portão de anúncio aparece enquanto a configuração carrega', async ({ page }) => {
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/home') return route.fulfill({ json: { sections: [{ title: 'Fila de teste', songs }] } })
+    if (path === '/api/recommendations') return route.fulfill({ json: { songs: [] } })
+    if (path === '/api/ads') { await held; return route.fulfill({ json: { frequency: 0, ads: [] } }) }
+    return route.fulfill({ json: [] })
+  })
+  await stubArtwork(page)
+  await stubStream(page)
+  await page.goto('/')
+  await page.locator('.card-play').first().click()
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+
+  const gate = page.locator('.ad-overlay.ad-gate')
+  await expect(gate).toBeVisible()
+  await expect(gate).toHaveAttribute('aria-busy', 'true')
+  await expect(gate.locator('[role="status"]')).toHaveText('Preparando próxima música…')
+  release()
+  await expect(gate).toHaveCount(0)
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+})
+
+// The interface language comes from <html lang>; /mx and /co are Spanish. The
+// ad vocabulary must follow it instead of staying Portuguese-only.
+test('o portão de anúncio fala espanhol em /mx', async ({ page }) => {
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/home') return route.fulfill({ json: { sections: [{ title: 'Fila de prueba', songs }] } })
+    if (path === '/api/recommendations') return route.fulfill({ json: { songs: [] } })
+    if (path === '/api/ads') { await held; return route.fulfill({ json: { frequency: 0, ads: [] } }) }
+    return route.fulfill({ json: [] })
+  })
+  await stubArtwork(page)
+  await stubStream(page)
+  await page.goto('/mx')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'es')
+  await page.locator('.card-play').first().click()
+  await page.getByRole('button', { name: 'Siguiente', exact: true }).click()
+
+  const gate = page.locator('.ad-overlay.ad-gate')
+  await expect(gate.locator('[role="status"]')).toHaveText('Preparando la próxima canción…')
+  release()
+  await expect(gate).toHaveCount(0)
+  await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
+})
+
+// The gate must not be left open by an ad that fails: the skip control is the
+// listener's guaranteed way out of a full-screen overlay.
+test('anúncio quebrado oferece saída imediata', async ({ page }) => {
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/home') return route.fulfill({ json: { sections: [{ title: 'Fila de teste', songs }] } })
+    if (path === '/api/recommendations') return route.fulfill({ json: { songs: [] } })
+    if (path === '/api/ads') return route.fulfill({ json: { frequency: 1, ads: [{ name: 'Quebrado', embedUrl: `${adHost}/embed/broken`, duration: 30 }] } })
+    return route.fulfill({ json: [] })
+  })
+  await stubArtwork(page)
+  await stubStream(page)
+  await page.route(`${adHost}/**`, (route) => route.fulfill({
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    status: 500,
+    json: { error: 'down' },
+  }))
+  await page.goto('/')
+  await page.locator('.card-play').first().click()
+  await page.getByRole('button', { name: 'Próxima', exact: true }).click()
+
+  const overlay = page.locator('.ad-overlay')
+  await expect(overlay).toHaveAttribute('data-ad-state', 'error')
+  // The error state still offers the retry, and the skip is visible right away.
+  await expect(overlay.locator('.btn-primary')).toBeVisible()
+  const skip = overlay.locator('.ad-skip')
+  await expect(skip).toBeVisible()
+  await skip.click()
+  await expect(overlay).toHaveCount(0)
   await expect.poll(() => currentTrack(page)).toBe(songs[1].id)
 })

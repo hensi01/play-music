@@ -1,6 +1,7 @@
 import { api, endpoints, streamUrl, artworkUrl, tokenUserId } from './api.js'
 import { createListenTracker, sampleListen } from './listening.js'
 import { showAd } from './ads.js'
+import { t } from './i18n.js'
 
 const audio = new Audio()
 audio.preload = 'auto'
@@ -28,13 +29,29 @@ audio.addEventListener('seeked', resetListenAnchor)
 // The media load algorithm fires `pause` while a new src is loading, so those
 // events must not overwrite the real play state.
 let switching = false
-let adGate = false, adPlayer = null, adGeneration = 0, songsSinceAd = 0, adIndex = 0, gateOverlay = null
+let adGate = false, adPlayer = null, adGeneration = 0, adIndex = 0, gateOverlay = null
+// adWarning is a one-shot message the overlay shows when an ad could not be
+// resolved: the gate always opens, but the user learns why playback paused.
+let adWarning = ''
 let trackFinished = false
+
+// songsSinceAd counts played songs since the last creative, capped at the
+// frequency of the last configuration read. Without the cap a listener who
+// skipped ads for an hour would trigger one immediately after the first
+// creative was enabled; with it the counter says "an ad is due" and stops
+// growing, so enabling an ad never retroactively charges earlier songs.
+let songsSinceAd = 0
+let adFrequency = 0
+
+function countPlayedSong() {
+  songsSinceAd++
+  if (adFrequency > 0 && songsSinceAd > adFrequency) songsSinceAd = adFrequency
+}
 
 function afterSong() {
   if (adGate || !state.current || trackFinished) return
   trackFinished = true
-  songsSinceAd++
+  countPlayedSong()
   if (state.repeat) playAfterAd(replayCurrent)
   else next()
 }
@@ -52,6 +69,21 @@ function resumeCurrent() {
   else playAudio()
 }
 
+// reportAdEvent mirrors an impression/click our own counter, so the admin panel
+// can show delivery without asking the partner. It is best-effort by design:
+// the ad already played and playback must never wait on a counter.
+function reportAdEvent(ad, type) {
+  if (!ad?.embedUrl) return
+  const id = String(ad.embedUrl).split('/').pop()
+  if (!id) return
+  api.post('/api/ads/events', { adId: id, type, instanceId: ad.instanceId })
+    .catch(() => undefined)
+}
+
+// playAfterAd pauses the player for a creative and resumes it when the ad is
+// over. Every path out of this function must call `proceed`: an ad is optional,
+// the music is not. A configuration that cannot be read is not a failure state
+// the listener should have to clear — it warns once and playback continues.
 function playAfterAd(continuePlayback) {
   if (!songsSinceAd) { continuePlayback(); return }
   adGate = true
@@ -60,39 +92,86 @@ function playAfterAd(continuePlayback) {
   set({ playing: false })
   setMediaSessionPlaybackState(false)
   if ('mediaSession' in navigator) { try { navigator.mediaSession.setPositionState() } catch { /* unsupported */ } }
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    gateOverlay?.remove()
+    gateOverlay = null
+  }
+  // `proceeded` guards continuePlayback: the creative's own onDone and the
+  // error path both call proceed, and resuming the queue twice would skip a
+  // song. It is separate from `released` because the gate overlay is released
+  // as soon as the creative starts, long before playback continues.
+  let proceeded = false
   const proceed = () => {
-    if (generation !== adGeneration) return
-    adGate = false; adPlayer = null; gateOverlay?.remove(); gateOverlay = null
+    if (generation !== adGeneration || proceeded) return
+    proceeded = true
+    release()
+    adGate = false
+    adPlayer = null
+    if (adWarning) {
+      const message = adWarning
+      adWarning = ''
+      showPlayerNotice(message)
+    }
     continuePlayback()
   }
-  const overlay = document.createElement('section'); overlay.className = 'ad-overlay'
-  overlay.setAttribute('aria-label', 'Publicidade')
+  const overlay = document.createElement('section')
+  overlay.className = 'ad-overlay ad-gate'
+  overlay.setAttribute('aria-label', t('ad.publicity'))
+  overlay.setAttribute('role', 'dialog')
+  overlay.setAttribute('aria-busy', 'true')
   gateOverlay = overlay
-  const message = document.createElement('p'); message.setAttribute('role', 'status'); message.textContent = 'Preparando próxima música…'
-  const retry = document.createElement('button'); retry.className = 'btn-primary'; retry.textContent = 'Tentar novamente'; retry.hidden = true
-  overlay.append(message, retry)
+  const message = document.createElement('p')
+  message.setAttribute('role', 'status')
+  message.textContent = t('player.preparing')
+  overlay.append(message)
+  // The gate must be visible: without it the music stops with no explanation
+  // while the configuration loads.
+  document.body.append(overlay)
+  // No retry button: a failed configuration read never blocks the queue, so
+  // there is nothing for the listener to retry.
   const load = async () => {
-    retry.hidden = true; message.textContent = 'Preparando próxima música…'
+    message.textContent = t('player.preparing')
     try {
       const config = await api.fetch('/api/ads', { signal: AbortSignal.timeout(15000) })
       if (generation !== adGeneration) return
-      if (!config.ads?.length || songsSinceAd < config.frequency) { proceed(); return }
+      // Learn the current cadence before deciding: the cap keeps the counter
+      // from piling up while a country has no creatives.
+      if (config.frequency > 0) adFrequency = config.frequency
+      // frequency 0 means the country was never configured; a list without
+      // active creatives has nothing to show. Both continue the queue.
+      if (!config.ads?.length || !(config.frequency > 0) || songsSinceAd < config.frequency) { proceed(); return }
       const ad = config.ads[adIndex % config.ads.length]
-      adPlayer = showAd(ad, proceed, setMediaSessionPlaybackState)
+      ad.instanceId = globalThis.crypto?.randomUUID?.()
+        || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      adPlayer = showAd(ad, proceed, setMediaSessionPlaybackState, (type) => reportAdEvent(ad, type))
       adIndex++
       songsSinceAd = 0
-      overlay.remove(); gateOverlay = null
+      release()
       if ('mediaSession' in navigator && typeof globalThis.MediaMetadata === 'function') {
-        try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Publicidade', artist: ad.name }) } catch { /* unsupported */ }
+        try { navigator.mediaSession.metadata = new MediaMetadata({ title: t('ad.publicity'), artist: ad.name }) } catch { /* unsupported */ }
       }
     } catch {
       if (generation !== adGeneration) return
-      if (!overlay.isConnected) document.body.append(overlay)
-      message.textContent = 'Não foi possível carregar a publicidade.'; retry.textContent = 'Tentar novamente'; retry.onclick = load; retry.hidden = false
+      // The configuration could not be read. Do not hold the listener hostage
+      // behind a retry button: warn once and keep playing.
+      adWarning = t('player.adSkipped')
+      proceed()
     }
   }
-  retry.onclick = load
   void load()
+}
+
+// showPlayerNotice surfaces a short, self-dismissing message above the player.
+function showPlayerNotice(text) {
+  const notice = document.createElement('div')
+  notice.className = 'player-notice'
+  notice.setAttribute('role', 'status')
+  notice.textContent = text
+  document.body.append(notice)
+  setTimeout(() => notice.remove(), 5000)
 }
 
 export function resolveDuration(...candidates) {
@@ -306,7 +385,8 @@ export function addToQueue(song) {
 }
 
 export function clearSession() {
-  adGeneration++; adGate = false; adPlayer?.cleanup(); adPlayer = null; gateOverlay?.remove(); gateOverlay = null; songsSinceAd = 0; adIndex = 0
+  adGeneration++; adGate = false; adPlayer?.cleanup(); adPlayer = null; gateOverlay?.remove(); gateOverlay = null
+  songsSinceAd = 0; adFrequency = 0; adIndex = 0; adWarning = ''
   trackFinished = false
   listenTracker = null
   switching = false
@@ -351,7 +431,7 @@ export function next() {
     idx = 0
   }
   const song = queue[idx]
-  if (!trackFinished) songsSinceAd++
+  if (!trackFinished) countPlayedSong()
   playAfterAd(() => {
     set({ currentIndex: idx, current: song, progress: 0 })
     loadAndPlay(song)

@@ -64,15 +64,22 @@ function resolve(path) {
 }
 
 // errorMessage is the server's `error` field, or fallback when the body is not
-// JSON. Every failed response reports through it.
+// JSON. Every failed response reports through it. A validation error also
+// carries `field`, which the admin screens use to highlight the offending input.
+// `fallback` may be a string or an Error; an Error is returned so callers keep
+// its message without re-wrapping.
 async function errorMessage(res, fallback) {
   try {
     const body = await res.json()
-    if (body?.error) return body.error
+    if (body?.error) {
+      const error = new Error(body.error)
+      if (body.field) error.field = body.field
+      return error
+    }
   } catch {
     /* not json */
   }
-  return fallback
+  return fallback instanceof Error ? fallback : new Error(fallback)
 }
 
 export function getGuestCountry() {
@@ -115,10 +122,10 @@ async function apiFetch(path, options = {}) {
       setToken(null)
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
     }
-    throw new Error(await errorMessage(res, 'Não autenticado'))
+    throw await errorMessage(res, 'Não autenticado')
   }
 
-  if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}`))
+  if (!res.ok) throw await errorMessage(res, new Error(`HTTP ${res.status}`))
 
   if (res.status === 204) return undefined
   return res.json()

@@ -1,6 +1,7 @@
 import { api, endpoints, artworkUrl, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, detectCountryFromPhone, tokenUserId, withCountry, RERENDER_EVENT, PLAYLISTS_CHANGED_EVENT } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtMB, pluralize } from './format.js'
+import { showAd } from './ads.js'
 
 let pendingAPIKey = null
 let apiKeyCreating = false
@@ -25,7 +26,23 @@ const adminCountry = {
   artists: '',
   playlists: '',
   notifications: ALL_COUNTRIES,
-  ads: 'br',
+  ads: storedAdminCountry('ads', 'br'),
+}
+
+// setAdminCountry remembers the admin's country choice across reloads. Ads are
+// picked per country, and having to reselect the catalog after every refresh
+// was a recurring source of "I edited the wrong country".
+function setAdminCountry(tab, value) {
+  adminCountry[tab] = value
+  try { localStorage.setItem(`pm.admin.country.${tab}`, value) } catch { /* storage may be unavailable */ }
+}
+
+function storedAdminCountry(tab, fallback) {
+  try {
+    const saved = localStorage.getItem(`pm.admin.country.${tab}`)
+    if (saved && (saved === ALL_COUNTRIES || COUNTRIES[saved])) return saved
+  } catch { /* storage may be unavailable */ }
+  return fallback
 }
 
 // countryFilterSelect is the country drop-down every admin section carries.
@@ -38,7 +55,7 @@ function countryFilterSelect(tab, { allLabel = 'Todos os países', pinned, oncha
   select.value = pinned ?? adminCountry[tab]
   if (!select.value) select.value = allLabel ? ALL_COUNTRIES : 'br'
   select.addEventListener('change', () => {
-    if (pinned === undefined) adminCountry[tab] = select.value
+    if (pinned === undefined) setAdminCountry(tab, select.value)
     if (onchange) onchange(select.value)
     else refreshApp()
   })
@@ -100,7 +117,6 @@ export function renderAdmin() {
     else if (adminTab === 'ads') await renderAds(wrap, seq)
     else if (adminTab === 'api-keys') renderAPIKeys(wrap)
   }
-
   refresh()
   return page
 }
@@ -118,7 +134,7 @@ async function renderAds(wrap, seq) {
   const countrySelect = countryFilterSelect('ads', {
     allLabel: null,
     pinned: country,
-    onchange: (value) => { adminCountry.ads = value; refreshApp() },
+    onchange: (value) => { setAdminCountry('ads', value); refreshApp() },
   })
   let config
   try {
@@ -130,27 +146,113 @@ async function renderAds(wrap, seq) {
   if (!isAdminRefreshCurrent(seq)) return
   let editing = -1
   const status = el('p', { role: 'status' })
-  const frequency = el('input', { class: 'form-input', type: 'number', min: '1', max: '100', value: String(config.frequency), 'aria-label': 'Músicas entre anúncios' })
+  // frequency 0 is the server's "never configured" value. The field stays empty
+  // so an untouched country cannot silently become "an ad per song".
+  const frequency = el('input', {
+    class: 'form-input', type: 'number', min: '0', max: '100',
+    value: config.configured ? String(config.frequency) : '',
+    placeholder: 'Ex.: 3',
+    'aria-label': 'Músicas entre anúncios',
+  })
   const name = el('input', { class: 'form-input', placeholder: 'Nome do anúncio', maxlength: '120', 'aria-label': 'Nome do anúncio' })
   const embed = el('textarea', { class: 'form-input', placeholder: 'Cole o código iframe ou o endereço do anúncio', 'aria-label': 'Código iframe ou endereço' })
   const duration = el('input', { class: 'form-input', type: 'number', min: '1', max: '3600', value: '30', 'aria-label': 'Duração em segundos' })
   const active = el('input', { type: 'checkbox' }); active.checked = true
   const list = el('div', { class: 'admin-table' })
+  const totals = el('p', { class: 'settings-text' })
+  const drawTotals = () => {
+    const t = config.totals || { impressions: 0, clicks: 0 }
+    totals.textContent = `${t.impressions} impressões · ${t.clicks} cliques (${COUNTRIES[country]?.name ?? country})`
+  }
+  // refreshStats re-reads the country so the counters match what the server has
+  // recorded; the PUT response carries the document, not the delivery numbers.
+  const refreshStats = async () => {
+    try {
+      const fresh = await endpoints.admin.ads(country)
+      config.totals = fresh.totals || config.totals
+      const byId = new Map((fresh.ads || []).map((ad) => [ad.embedUrl, ad.stats]))
+      config.ads.forEach((ad) => { const stats = byId.get(ad.embedUrl); if (stats) ad.stats = stats })
+    } catch { /* keep the previous counters */ }
+    drawTotals()
+  }
+  drawTotals()
+
+  // save persists the whole country document. `field` from the server highlights
+  // the offending input instead of showing one generic sentence.
   const save = async () => {
     if (adSaving) throw new Error('Aguarde a gravação anterior terminar.')
     adSaving = true
     const controls = [...wrap.querySelectorAll('button, input, textarea, select')]
     controls.forEach((control) => { control.disabled = true })
-    try { config.frequency = Number(frequency.value); adSavePending = endpoints.admin.saveAds(country, config); await adSavePending }
-    finally { adSavePending = null; adSaving = false; controls.forEach((control) => { control.disabled = false }) }
+    try {
+      config.frequency = frequency.value === '' ? 0 : Number(frequency.value)
+      adSavePending = endpoints.admin.saveAds(country, { frequency: config.frequency, ads: config.ads })
+      const saved = await adSavePending
+      // Adopt the server's normalized document (trimmed names, normalized URLs,
+      // counters) so the list never shows something different from what is stored.
+      config.frequency = saved.frequency
+      config.configured = saved.configured
+      return saved
+    } finally {
+      adSavePending = null
+      adSaving = false
+      controls.forEach((control) => { control.disabled = false })
+    }
   }
-  const reset = () => { editing = -1; name.value = ''; embed.value = ''; duration.value = '30'; active.checked = true; submit.textContent = 'Adicionar anúncio' }
+  const reset = () => {
+    editing = -1
+    name.value = ''
+    embed.value = ''
+    duration.value = '30'
+    active.checked = true
+    submit.textContent = 'Adicionar anúncio'
+  }
+  const markField = (field) => {
+    // Clear the previous highlight, then point at the current one.
+    wrap.querySelectorAll('.field-invalid').forEach((node) => node.classList.remove('field-invalid'))
+    if (!field) return
+    const match = /^ads\.(\d+)\.(\w+)$/.exec(String(field))
+    if (!match) {
+      // A list-level error ("ads", "frequency") has no single creative to
+      // blame: point at the form that produced it, never at the cadence field
+      // the message is not about.
+      ;(field === 'frequency' ? frequency : embed).classList.add('field-invalid')
+      return
+    }
+    const input = { name, embedUrl: embed, duration }[match[2]]
+    if (input) input.classList.add('field-invalid')
+  }
   const draw = () => {
     list.replaceChildren()
+    if (!config.ads.length) {
+      list.append(el('p', { class: 'settings-text' }, 'Nenhum anúncio cadastrado para este país.'))
+    }
     config.ads.forEach((ad, index) => {
-      const edit = el('button', { class: 'btn-secondary', onclick: () => { editing = index; name.value = ad.name; embed.value = ad.embedUrl; duration.value = String(ad.duration); active.checked = ad.active; submit.textContent = 'Salvar anúncio' } }, 'Editar')
-      const toggle = el('button', { class: 'btn-secondary', onclick: async () => { ad.active = !ad.active; try { await save(); draw(); status.textContent = 'Anúncio atualizado.' } catch (err) { ad.active = !ad.active; status.textContent = err.message } } }, ad.active ? 'Desativar' : 'Ativar')
-      list.append(el('div', { class: 'admin-row' }, el('div', { class: 'admin-row-main' }, el('p', { class: 'admin-row-title' }, ad.name), el('p', { class: 'admin-row-sub' }, `${ad.duration} s · ${ad.active ? 'Ativo' : 'Inativo'}`)), el('div', { class: 'admin-row-actions' }, edit, toggle)))
+      const stats = ad.stats || { impressions: 0, clicks: 0 }
+      const edit = el('button', { class: 'btn-secondary', onclick: () => {
+        editing = index
+        name.value = ad.name
+        embed.value = ad.embedUrl
+        duration.value = String(ad.duration)
+        active.checked = ad.active
+        submit.textContent = 'Salvar anúncio'
+        name.focus()
+      } }, 'Editar')
+      const toggle = el('button', { class: 'btn-secondary', onclick: async () => {
+        ad.active = !ad.active
+        try { await save(); draw(); status.textContent = 'Anúncio atualizado.' } catch (err) { ad.active = !ad.active; status.textContent = err.message }
+      } }, ad.active ? 'Desativar' : 'Ativar')
+      const remove = el('button', { class: 'btn-secondary', onclick: async () => {
+        if (!confirm(`Remover o anúncio “${ad.name}” deste país?`)) return
+        const previous = config.ads.slice()
+        config.ads.splice(index, 1)
+        try { await save(); reset(); draw(); status.textContent = 'Anúncio removido.' } catch (err) { config.ads = previous; status.textContent = err.message }
+      } }, 'Remover')
+      list.append(el('div', { class: 'admin-row' },
+        el('div', { class: 'admin-row-main' },
+          el('p', { class: 'admin-row-title' }, ad.name),
+          el('p', { class: 'admin-row-sub' }, `${ad.duration} s · ${ad.active ? 'Ativo' : 'Inativo'} · ${stats.impressions} impressões · ${stats.clicks} cliques`)),
+        el('div', { class: 'admin-row-actions' }, edit, toggle, remove)))
     })
   }
   const submit = el('button', { class: 'btn-primary', onclick: async () => {
@@ -159,17 +261,48 @@ async function renderAds(wrap, seq) {
     const entry = { name: name.value.trim(), embedUrl: value, duration: Number(duration.value), active: active.checked }
     const previous = config.ads.slice()
     if (editing < 0) config.ads.push(entry); else config.ads[editing] = entry
-    try { await save(); reset(); draw(); status.textContent = 'Anúncio salvo.' } catch (err) { config.ads = previous; status.textContent = err.message }
+    markField('')
+    try {
+      await save()
+      reset()
+      draw()
+      void refreshStats()
+      status.textContent = 'Anúncio salvo.'
+    } catch (err) {
+      config.ads = previous
+      markField(err.field)
+      status.textContent = err.message
+    }
   } }, 'Adicionar anúncio')
-  const saveFrequency = el('button', { class: 'btn-secondary', onclick: async () => { try { await save(); status.textContent = 'Frequência salva.' } catch (err) { status.textContent = err.message } } }, 'Salvar frequência')
+  const saveFrequency = el('button', { class: 'btn-secondary', onclick: async () => {
+    markField('')
+    try { await save(); draw(); void refreshStats(); status.textContent = 'Frequência salva.' } catch (err) { markField(err.field); status.textContent = err.message }
+  } }, 'Salvar frequência')
+  // Preview plays the current form entry inside the real overlay, so an admin
+  // can check the creative without waiting for a song to end on a listener.
+  const preview = el('button', { class: 'btn-secondary', type: 'button', onclick: async () => {
+    let value = embed.value.trim()
+    if (value.startsWith('<')) { const doc = new DOMParser().parseFromString(value, 'text/html'); value = doc.querySelector('iframe')?.getAttribute('src') || '' }
+    if (!value) { status.textContent = 'Cole o endereço do anúncio para visualizar.'; markField('ads.0.embedUrl'); return }
+    markField('')
+    status.textContent = 'Carregando prévia…'
+    try {
+      await previewAd({ name: name.value.trim() || 'Prévia', embedUrl: value, duration: Number(duration.value) || 30 })
+      status.textContent = 'Prévia encerrada.'
+    } catch (err) { status.textContent = err.message }
+  } }, 'Visualizar anúncio')
   const countryName = COUNTRIES[country]?.name ?? country
   wrap.append(
     el('h2', {}, 'Anúncios entre músicas'),
     el('p', { class: 'settings-text' }, 'Cada país tem sua própria lista de anúncios.'),
     el('label', { class: 'settings-text' }, 'País', countrySelect),
-    el('p', {}, `Quantidade de músicas entre anúncios (${countryName}):`), frequency, saveFrequency,
+    el('p', {}, `Quantidade de músicas entre anúncios (${countryName}):`),
+    el('p', { class: 'settings-text' }, 'Deixe vazio para não exibir anúncios neste país.'),
+    frequency, saveFrequency,
+    totals,
     list,
-    el('h3', {}, `Adicionar ou editar anúncio (${countryName})`), name, embed, el('p', {}, 'Duração em segundos:'), duration, el('label', {}, active, ' Ativo'), submit, status,
+    el('h3', {}, `Adicionar ou editar anúncio (${countryName})`), name, embed, el('p', {}, 'Duração em segundos:'), duration, el('label', {}, active, ' Ativo'),
+    el('div', { class: 'admin-row-actions' }, submit, preview), status,
   )
   draw()
 }
@@ -300,6 +433,19 @@ function notificationTarget(next) {
 
 function refreshApp() {
   window.dispatchEvent(new Event(RERENDER_EVENT))
+}
+
+// previewAd plays one creative inside the real overlay so an admin can check it
+// without waiting for a listener to hit the frequency. showAd already offers
+// Escape/skip as a way out, so this only needs to turn completion into a promise.
+function previewAd(ad) {
+  return new Promise((resolve, reject) => {
+    try {
+      showAd(ad, () => resolve(), () => undefined, () => undefined, { count: false })
+    } catch (err) {
+      reject(err)
+    }
+  })
 }
 
 async function renderUsers(wrap, seq) {

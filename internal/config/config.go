@@ -40,6 +40,16 @@ type Config struct {
 	// Vazia = mesmo domínio do frontend.
 	FrontendBaseURL string
 
+	// AdsHost é o host dos embeds de anúncio (o parceiro que serve as mídias).
+	// Fica no ambiente para trocar de parceiro sem alterar código; os embeds
+	// salvos no painel são validados e normalizados contra ele.
+	AdsHost string
+
+	// AdsVerifyDisabled desliga a conferência "este anúncio ainda existe?"
+	// feita ao salvar. Útil em testes e em instalações que entram em rede
+	// fechada, onde o parceiro não responde.
+	AdsVerifyDisabled bool
+
 	Port                 int
 	Address              string
 	LogLevel             string
@@ -53,6 +63,10 @@ type Config struct {
 func getenv(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
 }
+
+// defaultAdsHost is the partner that serves ad creatives. ND_ADS_HOST overrides
+// it; the value is also the only origin the admin may save an embed from.
+const defaultAdsHost = "ads.nuvexaia.online"
 
 // firstSet returns the first non-empty value.
 func firstSet(values ...string) string {
@@ -180,6 +194,10 @@ func Load() *Config {
 		FfmpegPath: getenv("ND_FFMPEGPATH"),
 
 		FrontendBaseURL: getenv("ND_FRONTEND_BASEURL"),
+
+		AdsHost: firstSet(getenv("ND_ADS_HOST"), defaultAdsHost),
+
+		AdsVerifyDisabled: getenvBool("ND_ADS_VERIFY_DISABLED", false),
 
 		Port:                 getenvInt("ND_PORT", 4533),
 		Address:              getenv("ND_ADDRESS"),

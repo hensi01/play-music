@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,16 @@ import (
 // campaign handlers only need pushEnabled() to be true.
 func pushTestConfig() *config.Config {
 	return &config.Config{PushProvider: "relay", RelayAppID: "test", RelayAppSecret: "test", RelayVapidPublicKey: "test"}
+}
+
+// adsTestConfig is pushTestConfig plus the ad settings the fixture needs: the
+// partner probe is disabled because the fixture saves synthetic creatives that
+// do not exist on the real host.
+func adsTestConfig() *config.Config {
+	cfg := pushTestConfig()
+	cfg.AdsHost = "ads.nuvexaia.online"
+	cfg.AdsVerifyDisabled = true
+	return cfg
 }
 
 // adminCountryFixture is a migrated schema plus an admin and one client per
@@ -76,7 +87,7 @@ func newAdminCountryFixture(t *testing.T) *adminCountryFixture {
 	f := &adminCountryFixture{
 		ctx:     ctx,
 		pool:    pool,
-		handler: New(pushTestConfig(), st, authSvc, nil, nil, nil, nil, log).Handler(),
+		handler: New(adsTestConfig(), st, authSvc, nil, nil, nil, nil, log).Handler(),
 		clients: map[string]string{},
 		adminID: adminID,
 	}
@@ -349,6 +360,99 @@ func TestAdsArePerCountry(t *testing.T) {
 	// Ads are per country, so "every country" is not a valid admin target.
 	f.call(t, "GET", "/api/admin/ads?country=all", f.admin, "", 400)
 	f.call(t, "PUT", "/api/admin/ads?country=all", f.admin, mxAd, 400)
+}
+
+// TestAdEventsCountOncePerPlayback covers the local delivery counter: the player
+// mirrors every impression/click here, and a retry of the same playback must
+// not inflate the number the admin sees.
+func TestAdEventsCountOncePerPlayback(t *testing.T) {
+	f := newAdminCountryFixture(t)
+	brAd := `{"frequency":2,"ads":[
+		{"name":"BR Ad","embedUrl":"https://ads.nuvexaia.online/embed/br-ad","duration":30,"active":true},
+		{"name":"BR Ad 2","embedUrl":"https://ads.nuvexaia.online/embed/br-ad-2","duration":20,"active":true}]}`
+	f.call(t, "PUT", "/api/admin/ads?country=br", f.admin, brAd, 200)
+	mxAd := `{"frequency":2,"ads":[{"name":"MX Ad","embedUrl":"https://ads.nuvexaia.online/embed/mx-ad","duration":30,"active":true}]}`
+	f.call(t, "PUT", "/api/admin/ads?country=mx", f.admin, mxAd, 200)
+
+	record := func(adID, eventType, instance string, want int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"adId":%q,"type":%q,"instanceId":%q}`, adID, eventType, instance)
+		f.call(t, "POST", "/api/ads/events", f.clients["br"], body, want)
+	}
+	record("br-ad", "impression", "play-1", 204)
+	// The same playback retried is deduped, not counted twice.
+	record("br-ad", "impression", "play-1", 204)
+	record("br-ad", "impression", "play-2", 204)
+	record("br-ad", "click", "play-1", 204)
+	record("br-ad-2", "impression", "play-1", 204)
+	// A creative that is not part of this catalog is refused instead of written:
+	// otherwise any client could grow the table with arbitrary ids.
+	record("removed-creative", "impression", "play-1", 400)
+	// Nor may one country's creative be counted under another country.
+	record("mx-ad", "impression", "play-1", 400)
+
+	// A malformed event is rejected instead of written.
+	record("br-ad", "view", "play-1", 400)
+	record("br-ad", "impression", "", 400)
+
+	var got adminAdConfig
+	if err := json.Unmarshal(f.call(t, "GET", "/api/admin/ads?country=br", f.admin, "", 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	stats := map[string]adStats{}
+	for _, ad := range got.Ads {
+		stats[ad.Name] = ad.Stats
+	}
+	if s := stats["BR Ad"]; s.Impressions != 2 || s.Clicks != 1 {
+		t.Fatalf("br-ad stats: %+v", s)
+	}
+	if s := stats["BR Ad 2"]; s.Impressions != 1 || s.Clicks != 0 {
+		t.Fatalf("br-ad-2 stats: %+v", s)
+	}
+	if got.Totals.Impressions != 3 || got.Totals.Clicks != 1 {
+		t.Fatalf("country totals: %+v", got.Totals)
+	}
+	// Mexico must not inherit Brazil's delivery numbers.
+	mx := f.call(t, "GET", "/api/admin/ads?country=mx", f.admin, "", 200)
+	if err := json.Unmarshal(mx, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Totals.Impressions != 0 || got.Totals.Clicks != 0 {
+		t.Fatalf("mx totals leaked from br: %+v", got.Totals)
+	}
+}
+
+// TestAdsUnconfiguredReportsNoFrequency covers the "0 means not configured"
+// contract: a country with no settings row, and a country whose creatives are
+// all inactive, must both tell the player to show no ads.
+func TestAdsUnconfiguredReportsNoFrequency(t *testing.T) {
+	f := newAdminCountryFixture(t)
+	var got adConfig
+	if err := json.Unmarshal(f.call(t, "GET", "/api/ads", f.clients["co"], "", 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Frequency != 0 || len(got.Ads) != 0 {
+		t.Fatalf("unconfigured country: %+v", got)
+	}
+
+	// A saved frequency with every creative inactive still means "nothing to
+	// show": advertising a paused campaign would gate the listener for nothing.
+	inactive := `{"frequency":5,"ads":[{"name":"Pausado","embedUrl":"https://ads.nuvexaia.online/embed/paused","duration":30,"active":false}]}`
+	f.call(t, "PUT", "/api/admin/ads?country=mx", f.admin, inactive, 200)
+	if err := json.Unmarshal(f.call(t, "GET", "/api/ads", f.clients["mx"], "", 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Frequency != 0 || len(got.Ads) != 0 {
+		t.Fatalf("all-inactive country: %+v", got)
+	}
+	// The admin still sees the saved configuration, including the paused ad.
+	var admin adminAdConfig
+	if err := json.Unmarshal(f.call(t, "GET", "/api/admin/ads?country=mx", f.admin, "", 200), &admin); err != nil {
+		t.Fatal(err)
+	}
+	if !admin.Configured || admin.Frequency != 5 || len(admin.Ads) != 1 || admin.Ads[0].Active {
+		t.Fatalf("admin lost the saved config: %+v", admin)
+	}
 }
 
 // TestNotificationsArePerCountry proves a campaign targets one audience and

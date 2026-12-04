@@ -4344,6 +4344,7 @@
     "/api/ads": {
       "get": {
         "summary": "Listar anúncios ativos",
+        "description": "Devolve os criativos ativos do catálogo do ouvinte e a frequência vigente. `frequency: 0` significa \"não configurado\" (país sem configuração, ou sem nenhum criativo ativo) e o player não interrompe a reprodução.",
         "operationId": "get_api_ads",
         "tags": [
           "Anúncios"
@@ -4367,8 +4368,9 @@
                   "properties": {
                     "frequency": {
                       "type": "integer",
-                      "minimum": 1,
-                      "maximum": 100
+                      "minimum": 0,
+                      "maximum": 100,
+                      "description": "Músicas entre anúncios. 0 = nenhum anúncio configurado."
                     },
                     "ads": {
                       "type": "array",
@@ -4433,7 +4435,7 @@
           {
             "name": "country",
             "in": "query",
-            "description": "País do visitante, equivalente a `X-Country` para quem não está autenticado. Ignorado quando há sessão.",
+            "description": "País do catálogo. Visitantes usam `X-Country` ou este parâmetro; clientes comuns herdam o país da conta; administradores podem escolher qualquer catálogo.",
             "schema": {
               "type": "string",
               "enum": [
@@ -4446,9 +4448,81 @@
         ]
       }
     },
+    "/api/ads/events": {
+      "post": {
+        "summary": "Registrar impressão ou clique de um anúncio",
+        "description": "Contador local de entrega, consultado pelo painel administrativo. O player envia o mesmo evento ao parceiro e depois aqui; um evento repetido com o mesmo `instanceId` não é contado duas vezes. Só é aceito um criativo que pertença ao catálogo do país do ouvinte.",
+        "operationId": "post_api_ads_events",
+        "tags": [
+          "Anúncios"
+        ],
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "description": "País do catálogo ao qual a reprodução pertence.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "br",
+                "mx",
+                "co"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "adId",
+                  "type",
+                  "instanceId"
+                ],
+                "properties": {
+                  "adId": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "impression",
+                      "click"
+                    ]
+                  },
+                  "instanceId": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Identificador da reprodução; deduplica o evento."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Evento registrado"
+          },
+          "400": {
+            "description": "Evento inválido, ou criativo que não pertence ao catálogo deste país"
+          }
+        }
+      }
+    },
     "/api/admin/ads": {
       "get": {
         "summary": "Consultar anúncios",
+        "description": "Configuração salva de um país, incluindo criativos inativos e os contadores locais de entrega. `configured: false` indica que o país nunca salvou uma configuração.",
         "operationId": "get_api_admin_ads",
         "tags": [
           "Anúncios"
@@ -4469,14 +4543,31 @@
                 "schema": {
                   "type": "object",
                   "required": [
+                    "country",
                     "frequency",
-                    "ads"
+                    "configured",
+                    "ads",
+                    "totals"
                   ],
                   "properties": {
+                    "country": {
+                      "type": "string",
+                      "enum": [
+                        "br",
+                        "mx",
+                        "co"
+                      ],
+                      "description": "Catálogo desta configuração."
+                    },
                     "frequency": {
                       "type": "integer",
-                      "minimum": 1,
-                      "maximum": 100
+                      "minimum": 0,
+                      "maximum": 100,
+                      "description": "Músicas entre anúncios como foi salvo. 0 = não configurado."
+                    },
+                    "configured": {
+                      "type": "boolean",
+                      "description": "false quando o país nunca salvou uma configuração."
                     },
                     "ads": {
                       "type": "array",
@@ -4487,7 +4578,8 @@
                           "name",
                           "embedUrl",
                           "duration",
-                          "active"
+                          "active",
+                          "stats"
                         ],
                         "properties": {
                           "name": {
@@ -4505,18 +4597,43 @@
                           },
                           "active": {
                             "type": "boolean"
+                          },
+                          "stats": {
+                            "type": "object",
+                            "required": [
+                              "impressions",
+                              "clicks"
+                            ],
+                            "properties": {
+                              "impressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "clicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
                           }
                         }
                       }
                     },
-                    "country": {
-                      "type": "string",
-                      "enum": [
-                        "br",
-                        "mx",
-                        "co"
+                    "totals": {
+                      "type": "object",
+                      "required": [
+                        "impressions",
+                        "clicks"
                       ],
-                      "description": "Catálogo desta configuração."
+                      "properties": {
+                        "impressions": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "clicks": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
                     }
                   }
                 }
@@ -4524,7 +4641,7 @@
             }
           },
           "400": {
-            "description": "Dados inválidos"
+            "description": "País ausente ou inválido"
           },
           "401": {
             "description": "Não autenticado"
@@ -4552,6 +4669,7 @@
       },
       "put": {
         "summary": "Atualizar anúncios",
+        "description": "Grava a configuração inteira de um país. Os endereços precisam apontar para o host do parceiro (`ND_ADS_HOST`) em `/embed/<id>`. Ao salvar, o servidor confere no parceiro se cada criativo ainda existe: um criativo excluído/desativado é rejeitado, mas uma falha de rede apenas é registrada e não bloqueia a gravação (`ND_ADS_VERIFY_DISABLED` desliga a conferência).",
         "operationId": "put_api_admin_ads",
         "tags": [
           "Anúncios"
@@ -4572,14 +4690,30 @@
                 "schema": {
                   "type": "object",
                   "required": [
+                    "country",
                     "frequency",
-                    "ads"
+                    "configured",
+                    "ads",
+                    "totals"
                   ],
                   "properties": {
+                    "country": {
+                      "type": "string",
+                      "enum": [
+                        "br",
+                        "mx",
+                        "co"
+                      ],
+                      "description": "Catálogo desta configuração."
+                    },
                     "frequency": {
                       "type": "integer",
-                      "minimum": 1,
-                      "maximum": 100
+                      "minimum": 0,
+                      "maximum": 100,
+                      "description": "Músicas entre anúncios. 0 = não exibir anúncios neste país."
+                    },
+                    "configured": {
+                      "type": "boolean"
                     },
                     "ads": {
                       "type": "array",
@@ -4590,7 +4724,8 @@
                           "name",
                           "embedUrl",
                           "duration",
-                          "active"
+                          "active",
+                          "stats"
                         ],
                         "properties": {
                           "name": {
@@ -4608,18 +4743,43 @@
                           },
                           "active": {
                             "type": "boolean"
+                          },
+                          "stats": {
+                            "type": "object",
+                            "required": [
+                              "impressions",
+                              "clicks"
+                            ],
+                            "properties": {
+                              "impressions": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "clicks": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
                           }
                         }
                       }
                     },
-                    "country": {
-                      "type": "string",
-                      "enum": [
-                        "br",
-                        "mx",
-                        "co"
+                    "totals": {
+                      "type": "object",
+                      "required": [
+                        "impressions",
+                        "clicks"
                       ],
-                      "description": "Catálogo desta configuração."
+                      "properties": {
+                        "impressions": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "clicks": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
                     }
                   }
                 }
@@ -4627,7 +4787,7 @@
             }
           },
           "400": {
-            "description": "Dados inválidos"
+            "description": "Dados inválidos. O corpo traz `error` e, quando a falha é de um campo, `field` no formato `frequency`, `ads`, `ads.<índice>.name`, `ads.<índice>.embedUrl` ou `ads.<índice>.duration`."
           },
           "401": {
             "description": "Não autenticado"
@@ -4649,7 +4809,7 @@
                 "properties": {
                   "frequency": {
                     "type": "integer",
-                    "minimum": 1,
+                    "minimum": 0,
                     "maximum": 100
                   },
                   "ads": {

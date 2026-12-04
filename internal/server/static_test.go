@@ -109,6 +109,47 @@ func TestStaticKnownAssets(t *testing.T) {
 	}
 }
 
+// The interface ships its own faces so the app works offline and installs as a
+// standalone PWA; they must be served as fonts, never as octet-stream (which
+// some browsers refuse to use for a webfont).
+func TestStaticSelfHostedFonts(t *testing.T) {
+	s := testStaticServer()
+	h := s.handleStatic()
+	for _, p := range []string{
+		"/fonts/host-grotesk-latin.woff2",
+		"/fonts/host-grotesk-latin-ext.woff2",
+		"/fonts/jetbrains-mono-latin.woff2",
+		"/fonts/jetbrains-mono-latin-ext.woff2",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", p, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "font/woff2") {
+			t.Fatalf("%s: Content-Type = %q, want font/woff2", p, ct)
+		}
+		if rec.Body.Len() == 0 {
+			t.Fatalf("%s: empty body", p)
+		}
+	}
+}
+
+// index.html must name the self-hosted faces and no third-party font host: the
+// app is served from a single binary and must not break when offline.
+func TestIndexHasNoRemoteFonts(t *testing.T) {
+	s := testStaticServer()
+	rec := httptest.NewRecorder()
+	s.handleStatic().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	if strings.Contains(body, "fonts.googleapis.com") || strings.Contains(body, "fonts.gstatic.com") {
+		t.Fatal("index.html still references a third-party font host")
+	}
+	if !strings.Contains(body, "./fonts/host-grotesk-latin.woff2") {
+		t.Fatal("index.html does not preload the self-hosted display face")
+	}
+}
+
 // ND_FRONTEND_BASEURL must be injected into index.html as a JSON string
 // literal (empty -> ""), with quotes escaped safely (json.Marshal escapes
 // " as \" and < as \u003c, so a value cannot break out of the <script> tag).

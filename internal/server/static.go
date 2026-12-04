@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -26,6 +27,11 @@ func (s *Server) handleStatic() http.Handler {
 		panic(err)
 	}
 	fileServer := http.FileServerFS(fsys)
+	// The web UI self-hosts its two faces, so the binary works offline and the
+	// PWA never waits on a third-party font host. Windows does not know the
+	// woff2 MIME type from the registry, so declare it instead of serving the
+	// files as octet-stream.
+	mime.AddExtensionType(".woff2", "font/woff2")
 	index, err := fs.ReadFile(fsys, "index.html")
 	if err != nil {
 		panic(err)

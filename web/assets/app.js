@@ -854,7 +854,17 @@ async function runSearch(q, resultsEl) {
 
 function renderSearchResults(container, results) {
   container.innerHTML = ''
-  if (!results) return
+  if (!results) {
+    // An empty search field used to render an empty page. The hint tells the
+    // listener what this screen can find instead of leaving a blank canvas.
+    container.append(
+      el('div', { class: 'search-hint' },
+        el('p', { class: 'search-hint-title' }, 'Comece a digitar para buscar.'),
+        el('p', { class: 'search-hint-text' }, 'Músicas, álbuns, artistas, categorias e playlists do catálogo.'),
+      ),
+    )
+    return
+  }
   const songs = results.songs ?? []
   const cats = results.categories ?? []
   const pls = results.playlists ?? []

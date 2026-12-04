@@ -78,6 +78,7 @@ func (s *Server) routes() []route {
 
 		// Ads.
 		{"GET /api/ads", optionalAuth(s.handleAds)},
+		{"POST /api/ads/events", optionalAuth(s.handleAdEvent)},
 		{"GET /api/admin/ads", requireAdmin(s.handleAdminAds)},
 		{"PUT /api/admin/ads", requireAdmin(s.handleSaveAds)},
 
@@ -195,6 +196,11 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, adminOnly 
 
 // optionalAuth allows anonymous guest requests (filtered by optional ?country=
 // or X-Country) while enriching requests that carry a valid JWT.
+//
+// Admins are deliberately left unscoped: they need every catalog, and binding
+// the account country would also pin their own listening session to it, making
+// ?country= useless when they test another country's ads. Their requests fall
+// through to the guest branch, where an explicit ?country= wins.
 func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -210,6 +216,8 @@ func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 					if country := accountCountry(claims); country != "" {
 						ctx = store.WithCountry(ctx, country)
 					}
+					next(w, r.WithContext(ctx))
+					return
 				}
 				next(w, r.WithContext(ctx))
 				return

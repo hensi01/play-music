@@ -4,7 +4,7 @@
 // The cache name carries the build version, so a new release starts a fresh
 // shell cache and activate drops the previous one. No manual bump needed.
 const CACHE_NAME = 'pm-shell-__ASSET_VERSION__'
-const SHELL = ['./', './manifest.webmanifest', './icon-192.png?v=__ASSET_VERSION__', './icon-512.png?v=__ASSET_VERSION__', './apple-touch-icon.png?v=__ASSET_VERSION__', './favicon-16.png?v=__ASSET_VERSION__', './favicon-32.png?v=__ASSET_VERSION__', './notification-badge.svg?v=__ASSET_VERSION__']
+const SHELL = ['./', './manifest.webmanifest', './fonts/host-grotesk-latin.woff2', './fonts/host-grotesk-latin-ext.woff2', './fonts/jetbrains-mono-latin.woff2', './fonts/jetbrains-mono-latin-ext.woff2', './icon-192.png?v=__ASSET_VERSION__', './icon-512.png?v=__ASSET_VERSION__', './apple-touch-icon.png?v=__ASSET_VERSION__', './favicon-16.png?v=__ASSET_VERSION__', './favicon-32.png?v=__ASSET_VERSION__', './notification-badge.svg?v=__ASSET_VERSION__']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
