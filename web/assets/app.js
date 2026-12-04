@@ -173,13 +173,79 @@ window.addEventListener(UNAUTHORIZED_EVENT, () => {
 })
 
 function parseHash() {
-  const raw = window.location.hash.replace(/^#/, '') || '/'
+  const raw = window.location.hash.replace(/^#/, '')
+  // Canonical pages are real paths (/br/album/<id>) so search engines and AI
+  // crawlers get server-rendered content. When the address bar carries one and
+  // there is no hash yet, derive the in-app route from the path; after the
+  // first in-app navigation the hash takes over.
+  if (!raw) return { path: routePathFromLocation(), params: new URLSearchParams(window.location.search) }
   const [pathPart, queryPart] = raw.split('?')
   const params = new URLSearchParams(queryPart || '')
   return { path: pathPart || '/', params }
 }
 
+const CANONICAL_KINDS = new Set(['song', 'album', 'artist', 'category'])
+
+// canonicalDetailPattern matches a server-rendered detail path. It is the only
+// shape of URL where leaving the page must rewrite the address bar.
+const canonicalDetailPattern = /^\/[a-zA-Z]{2}\/(song|album|artist|category)\/[^/]+\/?$/
+
+// canonicalPathFor returns the public path of a detail route, or null for a
+// browser-only route. Detail pages are real URLs (/br/song/<id>) so a shared or
+// refreshed link gets the server-rendered head; the app keeps them in the
+// address bar without reloading, so playback is not interrupted.
+function canonicalPathFor(to) {
+  const match = String(to || '').match(/^\/(song|album|artist|category)\/([^/?#]+)(\?[^#]*)?$/)
+  if (!match) return null
+  const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
+  return `/${country}/${match[1]}/${match[2]}${match[3] || ''}`
+}
+
+// routePathFromLocation maps a public path to the equivalent hash route.
+// /mx/album/<id> -> /album/<id>; /br -> /; anything else -> /.
+function routePathFromLocation() {
+  let segments = String(window.location.pathname || '').split('/').filter(Boolean)
+  if (segments.length && resolveCountrySlug(segments[0])) segments = segments.slice(1)
+  if (segments.length === 2 && CANONICAL_KINDS.has(segments[0]) && segments[1]) {
+    return `/${segments[0]}/${segments[1]}`
+  }
+  return '/'
+}
+
+// setDocumentTitle keeps the tab title in step with the server-rendered head
+// after an in-app navigation. The crawler-facing <title> is always the one the
+// server sent with the URL; this only stops the tab from going stale.
+function setDocumentTitle(title) {
+  const base = 'Mi Ritmo'
+  if (!title) {
+    const country = COUNTRIES[selectedCountry] || COUNTRIES.br
+    // Portuguese takes "no Brasil"/"no México" but "na Colômbia".
+    const article = selectedCountry === 'co' ? 'na' : 'no'
+    document.title = selectedCountry === 'br'
+      ? `${base} — player de música por categorias`
+      : `${base} — música por categorias ${article} ${country.name}`
+    return
+  }
+  document.title = `${title} | ${base}`
+}
+
 function navigate(to) {
+  const canonical = canonicalPathFor(to)
+  if (canonical) {
+    // Real path, no reload: playback keeps running and the address bar holds
+    // the URL the server rendered and a crawler indexed.
+    window.history.pushState({}, '', canonical)
+    render()
+    return
+  }
+  // Leaving a server-rendered detail page for a browser-only route: collapse
+  // the path back to the catalogue root so the address bar (and a refreshed
+  // page) land on the canonical home instead of a detail path with a hash. The
+  // detail's own query (?from=...) belongs to that page, so it is dropped too.
+  const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
+  if (canonicalDetailPattern.test(window.location.pathname)) {
+    window.history.replaceState({}, '', `/${country}`)
+  }
   window.location.hash = to
 }
 
@@ -339,7 +405,10 @@ function downloadButton(song) {
 }
 
 async function copySongLink(songId) {
-  const link = `${window.location.origin}${window.location.pathname}#/song/${encodeURIComponent(songId)}`
+  // Copy the server-rendered URL, not the hash route: the canonical path is
+  // what a crawler indexes and what a recipient's preview card describes.
+  const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
+  const link = `${window.location.origin}/${country}/song/${encodeURIComponent(songId)}`
   try {
     await navigator.clipboard.writeText(link)
     alert('Link copiado.')
@@ -728,6 +797,7 @@ async function renderArtistById(container, params) {
   container.append(spinner())
   try {
     const detail = await endpoints.artist(params.id)
+    setDocumentTitle(detail.name)
     const songs = detail.songs ?? detail.topSongs ?? []
     const duration = songs.reduce((total, song) => total + (Number(song.duration) || 0), 0)
     const coverId = songs[0]?.id || detail.id
@@ -1081,6 +1151,7 @@ async function renderSong(container, params) {
   container.append(spinner())
   try {
     const song = await endpoints.song(params.id)
+    setDocumentTitle(song.artist ? `${song.title} — ${song.artist}` : song.title)
     const header = el('div', { class: 'detail-header horizontal' },
       el('img', { class: 'detail-art', src: artworkUrl(song.id, 480), alt: '', loading: 'lazy' }),
       el('div', { class: 'detail-info' },
@@ -1103,6 +1174,7 @@ async function renderCategory(container, params) {
   container.append(spinner())
   try {
     const cat = await endpoints.category(params.id)
+    setDocumentTitle(cat.name)
     const songs = cat.songs ?? []
 
     const header = el(
@@ -1155,6 +1227,7 @@ async function renderAlbum(container, params) {
   const returnTo = albumReturnPaths.has(requestedReturn) ? requestedReturn : '/library'
   try {
     const album = await endpoints.album(params.id)
+    setDocumentTitle(album.artist ? `${album.name} — ${album.artist}` : album.name)
     const songs = album.songs ?? []
     const duration = album.duration || songs.reduce((total, song) => total + (Number(song.duration) || 0), 0)
     const meta = [
@@ -2509,9 +2582,11 @@ function render() {
     }
     setGuestCountry(lockedCountry)
     const expectedPath = `/${lockedCountry}`
-    if (loginPathCountry() || /^\/(br|mx|co)\/?$/.test(window.location.pathname)) {
-      if (window.location.pathname.replace(/\/$/, '') !== expectedPath) {
-        window.history.replaceState({}, '', expectedPath + window.location.search + window.location.hash)
+    const canonicalRest = canonicalDetailPattern.exec(window.location.pathname)
+    if (loginPathCountry() || /^\/(br|mx|co)\/?$/.test(window.location.pathname) || canonicalRest) {
+      const target = canonicalRest ? `/${lockedCountry}${canonicalRest[0].replace(/^\/[^/]+/, '')}` : expectedPath
+      if (window.location.pathname.replace(/\/$/, '') !== target.replace(/\/$/, '')) {
+        window.history.replaceState({}, '', target + window.location.search + window.location.hash)
       }
     }
   }
@@ -2617,6 +2692,9 @@ function render() {
 
   const { path, params } = parseHash()
   const { fn, params: routeParams } = matchRoute(path)
+  // Detail renderers set their own title once the catalogue answers; every
+  // other screen falls back to the catalogue title.
+  if (!/^\/(song|album|artist|category)\/[^/]+$/.test(path)) setDocumentTitle(null)
   void fn(pageEl, routeParams)
 
   renderPlayerBar()

@@ -29,3 +29,23 @@ func TestScannerPruningRequiresExplicitOptIn(t *testing.T) {
 		t.Fatal("explicit opt-in ignored")
 	}
 }
+
+// The public origin feeds canonical links, the sitemap and robots.txt, so a
+// missing or malformed value must fall back to production instead of emitting
+// relative or attacker-controlled URLs.
+func TestSiteURLNormalization(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"", DefaultSiteURL},
+		{"https://miritmo.nuvexaia.online/", "https://miritmo.nuvexaia.online"},
+		{"https://miritmo.nuvexaia.online///", "https://miritmo.nuvexaia.online"},
+		{"http://localhost:4533", "http://localhost:4533"},
+		{"miritmo.nuvexaia.online", DefaultSiteURL},
+		{"javascript:alert(1)//x", DefaultSiteURL},
+		{"https://exemplo.test/base?x=1#y", "https://exemplo.test/base"},
+	} {
+		t.Setenv("ND_SITE_URL", tc.input)
+		if got := Load().SiteURL; got != tc.want {
+			t.Fatalf("SiteURL(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

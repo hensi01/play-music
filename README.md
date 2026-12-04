@@ -45,6 +45,7 @@ preencha os valores reais):
 | `ND_STREAM_URL_TTL` | Validade das URLs assinadas do MinIO (padrão `1h`, máximo `168h`) |
 | `ND_REDIS_ENABLED`, `ND_REDIS_URL` | Cache opcional de artwork (fallback: disco) |
 | `ND_FRONTEND_BASEURL` | URL base da API vista pelo navegador (injetada em `index.html` → `window.__APP_CONFIG__.baseURL`). Vazia = mesmo domínio do frontend |
+| `ND_SITE_URL` | URL pública canônica do app, sem barra final (padrão `https://miritmo.nuvexaia.online`). Alimenta `<link rel=canonical>`, Open Graph, `sitemap.xml`, `robots.txt` e `llms.txt`; em local/preview, aponte para a origem real |
 | `ND_ADS_HOST` | Host do parceiro que serve os criativos de anúncio (padrão `ads.nuvexaia.online`). É o único host aceito no painel, tanto em `/embed/…` (player do parceiro) quanto em uma URL direta de imagem; também é o destino das chamadas de impressão/clique |
 | `ND_ADS_VERIFY_DISABLED` | `true` desliga a conferência "o criativo ainda existe?" feita ao salvar anúncios (útil em redes fechadas e nos testes; padrão `false`) |
 | `ND_SCANNER_SCHEDULE` | Agendamento da varredura (ex.: `@every 1h`) |
@@ -115,6 +116,24 @@ Admin (JWT + `is_admin`):
 - `POST /api/admin/albums/{id}/photo` (multipart `photo`, máx 15MB),
   `DELETE /api/admin/albums/{id}/photo` (volta à capa embutida)
 - `POST /api/scan` (varredura manual)
+
+## SEO
+
+As páginas públicas têm URL real e HTML renderizado no servidor, então um
+rastreador lê título, descrição, canonical e dados estruturados sem executar
+JavaScript:
+
+- `/{país}` — início de um catálogo (`/br`, `/mx`, `/co`).
+- `/{país}/{song|album|artist|category}/{id}` — ficha da entidade, com
+  JSON-LD `MusicRecording`, `MusicAlbum`, `MusicGroup` e `BreadcrumbList`.
+- `/robots.txt`, `/sitemap.xml` e `/sitemaps/{país}/{n}.xml` — descoberta
+  gerada a partir do catálogo no momento da requisição.
+- `/llms.txt` — resumo do site para sistemas de IA. O Google não lê esse
+  arquivo; ele existe como opção de baixo custo, não como fator de ranking.
+
+Rotas que dependem de estado do cliente (busca, biblioteca, configurações,
+painel administrativo) respondem com `noindex, follow` e não entram no sitemap.
+O domínio usado em canonical, Open Graph e sitemap vem de `ND_SITE_URL`.
 
 ## Estrutura
 

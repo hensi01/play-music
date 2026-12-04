@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 
 	"play-music/internal/version"
@@ -17,6 +18,17 @@ type versionedAsset struct {
 	body        []byte
 	contentType string
 }
+
+const (
+	seoHeadStart = "    <!-- SEO_HEAD_START -->"
+	seoHeadEnd   = "    <!-- SEO_HEAD_END -->"
+	seoBodyStart = "    <!-- SEO_BODY_START -->"
+	seoBodyEnd   = "    <!-- SEO_BODY_END -->"
+)
+
+// htmlLangPattern accepts only a BCP 47-shaped tag, so a catalogue value can
+// never break out of the lang attribute.
+var htmlLangPattern = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`)
 
 // handleStatic serves the embedded web UI at / with SPA fallback to index.html.
 // Asset URLs carry a version query (?v=...) so browsers and CDNs fetch the
@@ -39,6 +51,18 @@ func (s *Server) handleStatic() http.Handler {
 	baseURL, _ := json.Marshal(s.cfg.FrontendBaseURL)
 	index = bytes.ReplaceAll(index, []byte("__ASSET_VERSION__"), []byte(version.Version))
 	index = bytes.ReplaceAll(index, []byte("__FRONTEND_BASEURL__"), baseURL)
+	// The head and body blocks are replaced per request: title, canonical,
+	// Open Graph and JSON-LD must be in the HTML a crawler receives, not
+	// injected later by app.js.
+	headOpen, headClose := bytes.Index(index, []byte(seoHeadStart)), bytes.Index(index, []byte(seoHeadEnd))
+	bodyOpen, bodyClose := bytes.Index(index, []byte(seoBodyStart)), bytes.Index(index, []byte(seoBodyEnd))
+	if headOpen < 0 || headClose < headOpen || bodyOpen < 0 || bodyClose < bodyOpen {
+		panic("index.html is missing the SEO_HEAD/SEO_BODY markers")
+	}
+	shellPrefix := index[:headOpen]
+	afterHead := index[headClose+len(seoHeadEnd):]
+	between := afterHead[:bodyOpen-(headClose+len(seoHeadEnd))]
+	shellSuffix := index[bodyClose+len(seoBodyEnd):]
 
 	substituted := func(name string) []byte {
 		body, err := fs.ReadFile(fsys, name)
@@ -66,8 +90,24 @@ func (s *Server) handleStatic() http.Handler {
 			p = "index.html"
 		}
 		w.Header().Set("Cache-Control", "no-cache")
+		// Discovery files are generated from the catalogue and are not part of
+		// the API contract, so they are routed here rather than through the mux.
+		switch {
+		case p == "robots.txt":
+			s.handleRobots(w, r)
+			return
+		case p == "llms.txt":
+			s.handleLlmsTxt(w, r)
+			return
+		case p == "sitemap.xml":
+			s.handleSitemapIndex(w, r)
+			return
+		case strings.HasPrefix(p, "sitemaps/") && strings.HasSuffix(p, ".xml"):
+			s.handleSitemapFile(w, r)
+			return
+		}
 		if p == "index.html" {
-			writeHTML(w, index)
+			s.writeSEOIndex(w, r, shellPrefix, between, shellSuffix)
 			return
 		}
 		if asset, ok := versioned[p]; ok {
@@ -89,14 +129,42 @@ func (s *Server) handleStatic() http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			writeHTML(w, index)
+			s.writeSEOIndex(w, r, shellPrefix, between, shellSuffix)
 			return
 		}
 		fileServer.ServeHTTP(w, r)
 	})
 }
 
-func writeHTML(w http.ResponseWriter, body []byte) {
+// writeSEOIndex writes index.html with the per-URL head and noscript block.
+// The shell itself is pre-split at boot, so a request only concatenates the
+// three parts around the rendered SEO fragments.
+func (s *Server) writeSEOIndex(w http.ResponseWriter, r *http.Request, prefix, between, suffix []byte) {
+	page, status := s.seoPageFor(r)
+	lang := page.Lang
+	if lang == "" {
+		lang = "pt-BR"
+	}
+	if !htmlLangPattern.MatchString(lang) {
+		lang = "pt-BR"
+	}
+	prefix = bytes.ReplaceAll(prefix, []byte("__SEO_LANG__"), []byte(lang))
+	var body bytes.Buffer
+	body.Grow(len(prefix) + len(between) + len(suffix) + 4096)
+	body.Write(prefix)
+	body.WriteString("    ")
+	body.WriteString(strings.TrimRight(s.renderSEOHead(page), "\n"))
+	body.WriteString("\n")
+	// The markers only delimit the template; the leading newline after each
+	// one is dropped so the assembled document keeps single line breaks.
+	body.Write(bytes.TrimLeft(between, "\r\n"))
+	body.WriteString("    ")
+	body.WriteString(s.renderSEOBody(page))
+	body.WriteString("\n")
+	body.Write(bytes.TrimLeft(suffix, "\r\n"))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(body)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
+	w.Write(body.Bytes())
 }

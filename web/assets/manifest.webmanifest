@@ -1,13 +1,16 @@
 {
-  "name": "Mi Ritmo",
+  "name": "Mi Ritmo — player de música por categorias",
   "short_name": "Mi Ritmo",
-  "description": "Player web de música por categorias",
+  "description": "Ouça o catálogo completo por categorias, monte playlists, curta faixas e continue de onde parou. Player web gratuito, sem instalação.",
+  "lang": "pt-BR",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#0a0d14",
   "theme_color": "#0a0d14",
+  "categories": ["music", "entertainment"],
   "icons": [
     {
       "src": "./icon-192.png?v=__ASSET_VERSION__",

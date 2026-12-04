@@ -29,16 +29,20 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   const path = url.pathname
   if (path.startsWith('/api/') || path.startsWith('/auth/') || path === '/docs' || path.startsWith('/docs/')) return
+  // Discovery files and the admin panel are never cached: their content is a
+  // function of the catalogue, and a stale sitemap or noindex shell must not be
+  // served from the shell cache.
+  if (['/robots.txt', '/sitemap.xml', '/llms.txt'].includes(path) || path.startsWith('/sitemaps/')) return
+  if (path === '/admin' || path.startsWith('/admin/')) return
 
   if (req.mode === 'navigate') {
+    // An HTML navigation is network-first with the cached shell as the offline
+    // fallback: caching a specific country/detail URL would pin that head to
+    // the cache after the catalogue changed.
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone()
-          caches.open(CACHE_NAME).then((c) => c.put(url.href, copy)).catch(() => undefined)
-          return res
-        })
-        .catch(() => caches.match(url.href)),
+      fetch(req).catch(() =>
+        caches.match('./').then((shell) => shell || new Response('', { status: 503, statusText: 'Offline' })),
+      ),
     )
     return
   }

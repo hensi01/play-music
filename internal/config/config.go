@@ -40,6 +40,11 @@ type Config struct {
 	// Vazia = mesmo domínio do frontend.
 	FrontendBaseURL string
 
+	// SiteURL é a URL pública canônica do app. Ela alimenta <link rel=canonical>,
+	// Open Graph, sitemap.xml, robots.txt e llms.txt; todas as URLs publicadas
+	// são absolutas. Sem ND_SITE_URL, usa o domínio de produção.
+	SiteURL string
+
 	// AdsHost é o host dos embeds de anúncio (o parceiro que serve as mídias).
 	// Fica no ambiente para trocar de parceiro sem alterar código; os embeds
 	// salvos no painel são validados e normalizados contra ele.
@@ -67,6 +72,11 @@ func getenv(key string) string {
 // defaultAdsHost is the partner that serves ad creatives. ND_ADS_HOST overrides
 // it; the value is also the only origin the admin may save an embed from.
 const defaultAdsHost = "ads.nuvexaia.online"
+
+// DefaultSiteURL is the public origin used in canonical links, the sitemap and
+// robots.txt when ND_SITE_URL is not set. Keeping the production host here means
+// a plain `go run .` still emits absolute URLs instead of leaking localhost.
+const DefaultSiteURL = "https://miritmo.nuvexaia.online"
 
 // firstSet returns the first non-empty value.
 func firstSet(values ...string) string {
@@ -195,6 +205,8 @@ func Load() *Config {
 
 		FrontendBaseURL: getenv("ND_FRONTEND_BASEURL"),
 
+		SiteURL: normalizeSiteURL(firstSet(getenv("ND_SITE_URL"), DefaultSiteURL)),
+
 		AdsHost: firstSet(getenv("ND_ADS_HOST"), defaultAdsHost),
 
 		AdsVerifyDisabled: getenvBool("ND_ADS_VERIFY_DISABLED", false),
@@ -208,6 +220,20 @@ func Load() *Config {
 		TranscodingCacheSize: parseSize(getenv("ND_TRANSCODINGCACHESIZE")),
 		ImageCacheSize:       parseSize(getenv("ND_IMAGECACHESIZE")),
 	}
+}
+
+// normalizeSiteURL returns the public origin without a trailing slash. A value
+// without an http(s) scheme and host is discarded so canonical links, the
+// sitemap and robots.txt can never be built from a malformed base.
+func normalizeSiteURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return DefaultSiteURL
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 func (c *Config) ListenAddr() string {

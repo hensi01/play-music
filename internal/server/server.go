@@ -165,7 +165,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	// Static UI: everything the API did not claim.
 	mux.Handle("/", s.handleStatic())
-	return s.middleware(mux)
+	return s.middleware(gzipMiddleware(mux))
 }
 
 // authenticate resolves the bearer token of a request. ok is false when the
@@ -309,6 +309,15 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			"Content-Type", auth.HeaderName, "Authorization", apiKeyHeader, pushUnavailableHeader, "X-Country",
 		}, ", "))
 		w.Header().Set("Access-Control-Expose-Headers", auth.HeaderName)
+		// Baseline hardening. HSTS is sent only when the request arrived over
+		// TLS (directly or through the reverse proxy): over plain HTTP a browser
+		// ignores it, and behind a proxy the flag records the public scheme.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -342,4 +351,12 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
+}
+
+// Flush forwards the flush signal so a compressed streaming response still
+// reaches the client incrementally.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }

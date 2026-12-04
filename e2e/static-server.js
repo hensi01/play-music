@@ -29,6 +29,7 @@ const types = {
 function render(name, body) {
   if (name !== 'index.html') return body
   return body
+    .replaceAll('__SEO_LANG__', 'pt-BR')
     .replaceAll('__ASSET_VERSION__', version)
     .replaceAll('__FRONTEND_BASEURL__', "''")
 }

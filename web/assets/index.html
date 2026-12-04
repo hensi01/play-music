@@ -1,21 +1,23 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="__SEO_LANG__">
   <head>
     <meta charset="utf-8" />
     <base href="/" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#0a0d14" />
+    <!-- SEO_HEAD_START -->
+    <!-- O bloco abaixo é substituído pelo servidor em cada rota pública
+         (título, descrição, canonical, Open Graph, Twitter e JSON-LD). Ele fica
+         no HTML inicial, não no JavaScript, para que rastreadores leiam a
+         página sem renderizar a SPA. -->
     <meta name="description" content="Mi Ritmo — player web de música por categorias. Ouça o catálogo, monte playlists e recupere o que já tocou." />
+    <title>Mi Ritmo</title>
+    <!-- SEO_HEAD_END -->
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Mi Ritmo" />
     <meta name="color-scheme" content="dark" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="Mi Ritmo" />
-    <meta property="og:description" content="Player web de música por categorias." />
-    <meta property="og:site_name" content="Mi Ritmo" />
-    <title>Mi Ritmo</title>
     <link rel="preload" href="./fonts/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="./fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="manifest" href="./manifest.webmanifest" />
@@ -34,7 +36,9 @@
     </script>
   </head>
   <body>
+    <!-- SEO_BODY_START -->
     <noscript>Você precisa habilitar o JavaScript para usar o Mi Ritmo.</noscript>
+    <!-- SEO_BODY_END -->
     <div id="app"></div>
     <script type="module" src="./app.js?v=__ASSET_VERSION__"></script>
     <script src="./platform.js?v=__ASSET_VERSION__"></script>

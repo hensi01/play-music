@@ -30,7 +30,7 @@ test('o link fixo continua na música após login e pode ser copiado', async ({ 
   await expect(page).toHaveURL(/#\/song\/song-123$/)
   await page.getByRole('button', { name: 'Copiar link' }).click()
   const link = await page.evaluate(() => window.__copiedSongLink)
-  expect(link).toMatch(/#\/song\/song-123$/)
+  expect(link).toMatch(/(^|\/)br\/song\/song-123$/)
   expect(link).not.toContain('test-token')
 })
 
@@ -51,5 +51,5 @@ test('o botão de copiar na biblioteca é acessível pelo teclado', async ({ pag
   for (let i = 0; i < 3 && !(await copy.evaluate((button) => button === document.activeElement)); i++) await page.keyboard.press('Tab')
   await expect(copy).toBeFocused()
   await page.keyboard.press('Enter')
-  expect(await page.evaluate(() => window.__copiedSongLink)).toMatch(/#\/song\/song-123$/)
+  expect(await page.evaluate(() => window.__copiedSongLink)).toMatch(/(^|\/)br\/song\/song-123$/)
 })

@@ -71,6 +71,19 @@ func ResolveCountry(slug string) (Country, bool) {
 	return c, exists
 }
 
+// Countries returns the supported catalog countries in publish order. The
+// sitemap, canonical links and the hreflang alternates all list them, so one
+// function owns the order instead of each caller keeping its own slice.
+func Countries() []Country {
+	out := make([]Country, 0, len(countries))
+	for _, code := range []string{"br", "mx", "co"} {
+		if c, ok := countries[code]; ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // NormalizeCountryCode returns a supported catalog/login country code. Empty
 // input retains the legacy Brazil default used by older clients.
 func NormalizeCountryCode(raw string) (string, error) {
