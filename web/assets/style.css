@@ -357,6 +357,14 @@ button:disabled {
   margin-top: var(--s-5);
 }
 
+/* A lead-in line ("Músicas que você tocou recentemente") belongs to the heading
+   block, so the list that follows needs the normal block gap instead of
+   sitting flush against the text. */
+.page-padding > .detail-meta + .track-list,
+.page-padding > .detail-meta + .empty-state {
+  margin-top: var(--s-4);
+}
+
 .page-padding > .page-title:only-child {
   margin-bottom: 0;
 }
@@ -370,6 +378,12 @@ button:disabled {
 .page-padding > .page-title + .section,
 .page-padding + .section {
   padding-top: 8px;
+}
+
+/* A lead-in line is part of the heading block, so the first section after it
+   keeps the same gap as a track list does instead of the wider section rhythm. */
+.page-padding > .detail-meta + .section {
+  padding-top: var(--s-4);
 }
 
 /* Some routes wrap their sections in .page-padding, which already carries the
@@ -908,6 +922,18 @@ button:disabled {
   padding: 2px var(--page-gutter) 8px;
 }
 
+/* Detail routes already carry the page gutter on .detail-content, and a tab
+   that renders no cards still leaves an empty grid box behind. Both would
+   shift or space the list below for no content. */
+.detail-content .card-wrap {
+  padding-right: 0;
+  padding-left: 0;
+}
+
+.card-wrap:empty {
+  display: none;
+}
+
 .card-wrap > .empty-state,
 .card-wrap > .guest-auth-cta {
   grid-column: 1 / -1;
@@ -1333,14 +1359,21 @@ button:disabled {
   opacity: 1;
 }
 
+/* The playing row is marked by a bar in the list gutter, never by pushing the
+   row sideways: every row must share one left edge. */
 .queue-track-wrap {
   position: relative;
-  padding-left: 10px;
+}
+
+/* The gutter marker already says "playing", so the row must not paint its own
+   bar right beside it. */
+.queue-track-wrap .track-row.playing .track-number::before {
+  display: none;
 }
 
 .queue-current-marker {
   position: absolute;
-  left: 2px;
+  left: -5px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--accent);
@@ -1371,7 +1404,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 24px;
-  padding: 48px var(--page-gutter) 32px;
+  padding: 40px var(--page-gutter) 32px;
   overflow: hidden;
 }
 
@@ -1505,14 +1538,14 @@ button:disabled {
 }
 
 .detail-content > .section-title:not(:first-child) {
-  margin-top: 28px;
+  margin-top: var(--s-5);
 }
 
 .back-link {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  margin: 28px 0 8px;
+  margin: var(--s-5) 0 8px;
   min-height: 40px;
   font-size: var(--fs-sm);
   color: var(--muted);
@@ -1588,7 +1621,7 @@ button:disabled {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 28px;
+  margin-bottom: var(--s-5);
 }
 
 .search-input-wrap {
@@ -1637,9 +1670,10 @@ button:disabled {
   height: 17px;
 }
 
-/* The resting search page: a short prompt instead of an empty canvas. */
+/* The resting search page: a short prompt instead of an empty canvas. The
+   bar above already carries the block gap, so the prompt adds no top space. */
 .search-hint {
-  padding: 28px 0 8px;
+  padding: 0 0 8px;
 }
 
 .search-hint-title {
@@ -1655,6 +1689,20 @@ button:disabled {
   font-size: var(--fs-sm);
   line-height: 1.55;
   color: var(--muted);
+}
+
+/* Search groups are plain blocks, not page sections: one shared gap keeps
+   "Músicas", "Categorias", "Playlists" and the rest evenly spaced instead of
+   whichever pair happens to be wrapped in a .section landing 40px apart. */
+#search-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+#search-results > .section {
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .search-type-select {
@@ -2590,7 +2638,7 @@ select optgroup {
 }
 
 .settings-page > .page-title {
-  margin-bottom: 26px;
+  margin-bottom: var(--s-5);
 }
 
 .settings-card {
@@ -2602,6 +2650,10 @@ select optgroup {
   border-radius: var(--r-md);
   padding: 22px;
   background: var(--surface);
+}
+
+.settings-card:last-child {
+  margin-bottom: 0;
 }
 
 .settings-card h2 {
@@ -4169,7 +4221,7 @@ select optgroup {
 
 .liked-section-title:first-child,
 .album-tracks-title:first-child {
-  margin-top: 4px;
+  margin-top: 8px;
 }
 
 .album-detail-content {

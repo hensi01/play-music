@@ -809,7 +809,7 @@ async function renderArtists(container) {
     container.append(
       el('div', { class: 'page-padding' },
         el('h1', { class: 'page-title' }, 'Artistas'),
-        el('div', { class: 'search-bar', style: 'margin-bottom:18px' },
+        el('div', { class: 'search-bar' },
           el('div', { class: 'search-input-wrap' }, el('span', { class: 'search-icon', html: icons.search }), filterInput),
         ),
         grid,
