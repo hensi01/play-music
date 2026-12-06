@@ -89,6 +89,7 @@ let auth = { user: null, loading: true }
 let notificationGate = { userId: null, status: 'optional' }
 let notificationGateSeq = 0
 
+let leavingLoginPath = false
 let sessionEpoch = 0
 function setAuth(patch) {
   const previousId = auth.user?.id || null
@@ -111,7 +112,7 @@ function setAuth(patch) {
   auth = { ...auth, ...patch }
   if (previousId !== nextId) { notificationGateSeq++; notificationGate = { userId: nextId, status: 'optional' } }
   render()
-  if (previousId !== nextId && nextId) {
+  if (previousId !== nextId && nextId && !leavingLoginPath) {
     const epoch = sessionEpoch
     void loadPlaylists()
     void reconcilePushSubscription(nextId).finally(() => {
@@ -236,12 +237,16 @@ function routePathFromLocation() {
 function setDocumentTitle(title) {
   const base = 'Mi Ritmo'
   if (!title) {
+    if (getAppMode() === 'main') {
+      document.title = `${base} — Escolha seu país`
+      return
+    }
     const country = COUNTRIES[selectedCountry] || COUNTRIES.br
-    // Portuguese takes "no Brasil"/"no México" but "na Colômbia".
-    const article = selectedCountry === 'co' ? 'na' : 'no'
-    document.title = selectedCountry === 'br'
-      ? `${base} — player de música por categorias`
-      : `${base} — música por categorias ${article} ${country.name}`
+    if (country.lang === 'es') {
+      document.title = `${base} — música por categorías en ${country.name}`
+      return
+    }
+    document.title = `${base} — player de música por categorias`
     return
   }
   document.title = `${title} | ${base}`
@@ -818,6 +823,7 @@ async function renderArtistById(container, params) {
   container.append(spinner())
   try {
     const detail = await endpoints.artist(params.id)
+    if (!container.isConnected) return
     setDocumentTitle(detail.name)
     const songs = detail.songs ?? detail.topSongs ?? []
     const duration = songs.reduce((total, song) => total + (Number(song.duration) || 0), 0)
@@ -1172,6 +1178,7 @@ async function renderSong(container, params) {
   container.append(spinner())
   try {
     const song = await endpoints.song(params.id)
+    if (!container.isConnected) return
     setDocumentTitle(song.artist ? `${song.title} — ${song.artist}` : song.title)
     const header = el('div', { class: 'detail-header horizontal' },
       el('img', { class: 'detail-art', src: artworkUrl(song.id, 480), alt: '', loading: 'lazy' }),
@@ -1195,6 +1202,7 @@ async function renderCategory(container, params) {
   container.append(spinner())
   try {
     const cat = await endpoints.category(params.id)
+    if (!container.isConnected) return
     setDocumentTitle(cat.name)
     const songs = cat.songs ?? []
 
@@ -1248,6 +1256,7 @@ async function renderAlbum(container, params) {
   const returnTo = albumReturnPaths.has(requestedReturn) ? requestedReturn : '/library'
   try {
     const album = await endpoints.album(params.id)
+    if (!container.isConnected) return
     setDocumentTitle(album.artist ? `${album.name} — ${album.artist}` : album.name)
     const songs = album.songs ?? []
     const duration = album.duration || songs.reduce((total, song) => total + (Number(song.duration) || 0), 0)
@@ -1975,6 +1984,7 @@ function renderLogin(container) {
   }
   const country = COUNTRIES[selectedCountry] || COUNTRIES.br
   const copy = LOGIN_COPY[country.lang] || LOGIN_COPY.pt
+  setDocumentTitle(null)
 
   const phoneInput = el('input', {
     class: 'form-input phone-input-field',
@@ -2720,9 +2730,12 @@ function render() {
   const onLoginPath = Boolean(pathCountry)
   if (onLoginPath) {
     if (auth.user) {
-      // Signed-in users are locked to their account country; their login page
-      // has nothing to offer.
-      window.location.replace(activeHostCountry ? '/' : `/${selectedCountry}/`)
+      // Signed-in users are locked to their account country; redirect once
+      // without letting concurrent render() calls abort the navigation.
+      if (!leavingLoginPath) {
+        leavingLoginPath = true
+        window.location.replace(activeHostCountry ? '/' : `/${selectedCountry}/`)
+      }
       return
     }
     const segs = String(window.location.pathname || '').split('/').filter(Boolean)
@@ -2800,7 +2813,8 @@ function render() {
   const { fn, params: routeParams } = matchRoute(path)
   // Detail renderers set their own title once the catalogue answers; every
   // other screen falls back to the catalogue title.
-  if (!/^\/(song|album|artist|category)\/[^/]+$/.test(path)) setDocumentTitle(null)
+  if (path.startsWith('/admin')) setDocumentTitle('Administração')
+  else if (!/^\/(song|album|artist|category)\/[^/]+$/.test(path)) setDocumentTitle(null)
   void fn(pageEl, routeParams)
 
   renderPlayerBar()

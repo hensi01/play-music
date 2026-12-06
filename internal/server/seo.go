@@ -172,6 +172,9 @@ func countryMeta(code string) (lang, locale string) {
 }
 
 func countryName(code string) string {
+	if code == "co" {
+		return "Colombia"
+	}
 	if c, ok := phone.ResolveCountry(code); ok {
 		return c.Name
 	}
@@ -182,10 +185,120 @@ func countryName(code string) string {
 // Brasil", "na Colômbia"), so a generated sentence does not read as "de
 // México".
 func countryArticle(code string) string {
+	if countryLang(code) == "es" {
+		return "en"
+	}
 	if code == "co" {
 		return "na"
 	}
 	return "no"
+}
+
+type seoCopy struct {
+	homeLabel      string
+	homeTitle      string
+	homeCountryFmt string
+	homeDescBr     string
+	homeDescFmt    string
+	songInFmt      string
+	songByFmt      string
+	songAlbumFmt   string
+	albumInFmt     string
+	albumByFmt     string
+	albumWord      string
+	artistWord     string
+	artistTitleFmt string
+	artistInFmt    string
+	catTitleFmt    string
+	catDescFmt     string
+	catDescEnd     string
+	appDesc        string
+	notFoundTitle  string
+	notFoundDesc   string
+	notFoundHead   string
+	notFoundIntro  string
+	noscriptNotice string
+	trackSingular  string
+	trackPlural    string
+	songSingular   string
+	songPlural     string
+	albumSingular  string
+	albumPlural    string
+	andWord        string
+}
+
+var (
+	seoCopyPT = seoCopy{
+		homeLabel:      "Início",
+		homeTitle:      "%s — player de música por categorias",
+		homeCountryFmt: "%s — música por categorias %s %s",
+		homeDescBr:     "Ouça o catálogo completo por categorias, monte playlists, curta faixas e continue de onde parou. Player web gratuito, sem instalação.",
+		homeDescFmt:    "Ouça o catálogo completo de %s por categorias, monte playlists, curta faixas e continue de onde parou. Player web gratuito.",
+		songInFmt:      "Ouça %q no %s.",
+		songByFmt:      "Ouça %q de %s no %s.",
+		songAlbumFmt:   " Do álbum %s",
+		albumInFmt:     "Ouça o álbum %q no %s",
+		albumByFmt:     "Ouça o álbum %q de %s no %s",
+		albumWord:      "Álbum ",
+		artistWord:     "Artista ",
+		artistTitleFmt: "%s — músicas e álbuns | %s",
+		artistInFmt:    "Ouça %s no %s",
+		catTitleFmt:    "%s — músicas por categoria | %s",
+		catDescFmt:     "Músicas de %s no %s",
+		catDescEnd:     " para ouvir de graça.",
+		appDesc:        "Player web de música por categorias. Ouça o catálogo, monte playlists e recupere o que já tocou.",
+		notFoundTitle:  "Página não encontrada | " + seoAppName,
+		notFoundDesc:   "Esta página não existe mais no Mi Ritmo. Volte ao início para ouvir o catálogo.",
+		notFoundHead:   "Página não encontrada",
+		notFoundIntro:  "Esta página não existe mais. Volte ao início para ouvir o catálogo.",
+		noscriptNotice: "Você precisa habilitar o JavaScript para usar o Mi Ritmo.",
+		trackSingular:  "faixa",
+		trackPlural:    "faixas",
+		songSingular:   "música",
+		songPlural:     "músicas",
+		albumSingular:  "álbum",
+		albumPlural:    "álbuns",
+		andWord:        " e ",
+	}
+	seoCopyES = seoCopy{
+		homeLabel:      "Inicio",
+		homeTitle:      "%s — reproductor de música por categorías",
+		homeCountryFmt: "%s — música por categorías %s %s",
+		homeDescBr:     "Escucha el catálogo completo por categorías, crea listas de reproducción, dale me gusta a canciones y continúa donde lo dejaste.",
+		homeDescFmt:    "Escucha el catálogo completo de %s por categorías, crea listas de reproducción, dale me gusta a canciones y continúa donde lo dejaste.",
+		songInFmt:      "Escucha %q en %s.",
+		songByFmt:      "Escucha %q de %s en %s.",
+		songAlbumFmt:   " Del álbum %s",
+		albumInFmt:     "Escucha el álbum %q en %s",
+		albumByFmt:     "Escucha el álbum %q de %s en %s",
+		albumWord:      "Álbum ",
+		artistWord:     "Artista ",
+		artistTitleFmt: "%s — canciones y álbumes | %s",
+		artistInFmt:    "Escucha a %s en %s",
+		catTitleFmt:    "%s — canciones por categoría | %s",
+		catDescFmt:     "Canciones de %s en %s",
+		catDescEnd:     " para escuchar gratis.",
+		appDesc:        "Reproductor web de música por categorías. Escucha el catálogo, crea listas y retoma lo que ya escuchaste.",
+		notFoundTitle:  "Página no encontrada | " + seoAppName,
+		notFoundDesc:   "Esta página ya no existe en Mi Ritmo. Vuelve al inicio para escuchar el catálogo.",
+		notFoundHead:   "Página no encontrada",
+		notFoundIntro:  "Esta página ya no existe. Vuelve al inicio para escuchar el catálogo.",
+		noscriptNotice: "Necesitas activar JavaScript para usar Mi Ritmo.",
+		trackSingular:  "pista",
+		trackPlural:    "pistas",
+		songSingular:   "canción",
+		songPlural:     "canciones",
+		albumSingular:  "álbum",
+		albumPlural:    "álbumes",
+		andWord:        " y ",
+	}
+)
+
+func seoText(country string) seoCopy {
+	if countryLang(country) == "es" {
+		return seoCopyES
+	}
+	return seoCopyPT
 }
 
 // seoPageFor resolves the request path into the page a crawler should see and
@@ -354,11 +467,12 @@ func (s *Server) seoDetailError(country, path string, err error) (seoPage, int) 
 func (s *Server) seoHome(r *http.Request, country, path string) seoPage {
 	lang, locale := countryMeta(country)
 	name := countryName(country)
-	title := fmt.Sprintf("%s — player de música por categorias", seoAppName)
-	description := "Ouça o catálogo completo por categorias, monte playlists, curta faixas e continue de onde parou. Player web gratuito, sem instalação."
+	cp := seoText(country)
+	title := fmt.Sprintf(cp.homeTitle, seoAppName)
+	description := cp.homeDescBr
 	if country != phone.DefaultCountry {
-		title = fmt.Sprintf("%s — música por categorias %s %s", seoAppName, countryArticle(country), name)
-		description = fmt.Sprintf("Ouça o catálogo completo de %s por categorias, monte playlists, curta faixas e continue de onde parou. Player web gratuito.", name)
+		title = fmt.Sprintf(cp.homeCountryFmt, seoAppName, countryArticle(country), name)
+		description = fmt.Sprintf(cp.homeDescFmt, name)
 	}
 	page := seoPage{
 		Country:     country,
@@ -465,7 +579,7 @@ func (s *Server) seoMainSelector() seoPage {
 // seoHomeLinks lists the catalogue sections a non-JavaScript crawler can follow.
 func (s *Server) seoHomeLinks(r *http.Request, country string) []seoLink {
 	links := []seoLink{
-		{URL: s.countryHomeURL(country), Label: "Início"},
+		{URL: s.countryHomeURL(country), Label: seoText(country).homeLabel},
 	}
 	if s.store == nil {
 		return links
@@ -498,16 +612,17 @@ func (s *Server) seoHomeLinks(r *http.Request, country string) []seoLink {
 
 func (s *Server) seoSong(country, path string, song *model.Song) seoPage {
 	artist := strings.TrimSpace(song.Artist)
+	cp := seoText(country)
 	title := fmt.Sprintf("%s — %s | %s", song.Title, artist, seoAppName)
 	if artist == "" {
 		title = fmt.Sprintf("%s | %s", song.Title, seoAppName)
 	}
-	description := fmt.Sprintf("Ouça %q no %s.", song.Title, seoAppName)
+	description := fmt.Sprintf(cp.songInFmt, song.Title, seoAppName)
 	if artist != "" {
-		description = fmt.Sprintf("Ouça %q de %s no %s.", song.Title, artist, seoAppName)
+		description = fmt.Sprintf(cp.songByFmt, song.Title, artist, seoAppName)
 	}
 	if song.Album != "" {
-		description += " Do álbum " + song.Album
+		description += fmt.Sprintf(cp.songAlbumFmt, song.Album)
 		if song.Year > 0 {
 			description += fmt.Sprintf(" (%d)", song.Year)
 		}
@@ -529,14 +644,14 @@ func (s *Server) seoSong(country, path string, song *model.Song) seoPage {
 		Heading:     song.Title,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.countryHomeURL(country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: cp.homeLabel},
 		},
 	}
 	if song.AlbumID != "" {
-		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "album", song.AlbumID), Label: "Álbum " + song.Album})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "album", song.AlbumID), Label: cp.albumWord + song.Album})
 	}
 	if song.ArtistID != "" {
-		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "artist", song.ArtistID), Label: "Artista " + artist})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "artist", song.ArtistID), Label: cp.artistWord + artist})
 	}
 
 	recording := map[string]any{
@@ -586,19 +701,20 @@ func (s *Server) seoSong(country, path string, song *model.Song) seoPage {
 
 func (s *Server) seoAlbum(country, path string, album *model.Album, songs []model.Song) seoPage {
 	artist := strings.TrimSpace(album.Artist)
+	cp := seoText(country)
 	title := fmt.Sprintf("%s — %s | %s", album.Name, artist, seoAppName)
 	if artist == "" {
 		title = fmt.Sprintf("%s | %s", album.Name, seoAppName)
 	}
-	description := fmt.Sprintf("Ouça o álbum %q no %s", album.Name, seoAppName)
+	description := fmt.Sprintf(cp.albumInFmt, album.Name, seoAppName)
 	if artist != "" {
-		description = fmt.Sprintf("Ouça o álbum %q de %s no %s", album.Name, artist, seoAppName)
+		description = fmt.Sprintf(cp.albumByFmt, album.Name, artist, seoAppName)
 	}
 	if album.Year > 0 {
 		description += fmt.Sprintf(" (%d)", album.Year)
 	}
 	if album.SongCount > 0 {
-		description += " — " + pluralize(album.SongCount, "faixa", "faixas")
+		description += " — " + pluralize(album.SongCount, cp.trackSingular, cp.trackPlural)
 	}
 	description += "."
 
@@ -622,11 +738,11 @@ func (s *Server) seoAlbum(country, path string, album *model.Album, songs []mode
 		Heading:     album.Name,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.countryHomeURL(country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: cp.homeLabel},
 		},
 	}
 	if album.ArtistID != "" {
-		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "artist", album.ArtistID), Label: "Artista " + artist})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "artist", album.ArtistID), Label: cp.artistWord + artist})
 	}
 	for _, song := range songs {
 		if len(page.Links) >= seoMaxLinks {
@@ -680,12 +796,13 @@ func (s *Server) seoAlbum(country, path string, album *model.Album, songs []mode
 }
 
 func (s *Server) seoArtist(country, path string, artist *model.Artist, songs []model.Song) seoPage {
-	title := fmt.Sprintf("%s — músicas e álbuns | %s", artist.Name, seoAppName)
-	description := fmt.Sprintf("Ouça %s no %s", artist.Name, seoAppName)
+	cp := seoText(country)
+	title := fmt.Sprintf(cp.artistTitleFmt, artist.Name, seoAppName)
+	description := fmt.Sprintf(cp.artistInFmt, artist.Name, seoAppName)
 	if artist.SongCount > 0 {
-		description += ": " + pluralize(artist.SongCount, "música", "músicas")
+		description += ": " + pluralize(artist.SongCount, cp.songSingular, cp.songPlural)
 		if artist.AlbumCount > 0 {
-			description += " e " + pluralize(artist.AlbumCount, "álbum", "álbuns")
+			description += cp.andWord + pluralize(artist.AlbumCount, cp.albumSingular, cp.albumPlural)
 		}
 	}
 	description += "."
@@ -705,7 +822,7 @@ func (s *Server) seoArtist(country, path string, artist *model.Artist, songs []m
 		Heading:     artist.Name,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.countryHomeURL(country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: cp.homeLabel},
 		},
 	}
 	for _, song := range songs {
@@ -733,12 +850,13 @@ func (s *Server) seoArtist(country, path string, artist *model.Artist, songs []m
 }
 
 func (s *Server) seoCategory(country, path string, cat *model.Category, songs []model.Song) seoPage {
-	title := fmt.Sprintf("%s — músicas por categoria | %s", cat.Name, seoAppName)
-	description := fmt.Sprintf("Músicas de %s no %s", cat.Name, seoAppName)
+	cp := seoText(country)
+	title := fmt.Sprintf(cp.catTitleFmt, cat.Name, seoAppName)
+	description := fmt.Sprintf(cp.catDescFmt, cat.Name, seoAppName)
 	if cat.SongCount > 0 {
-		description += ": " + pluralize(cat.SongCount, "faixa", "faixas")
+		description += ": " + pluralize(cat.SongCount, cp.trackSingular, cp.trackPlural)
 	}
-	description += " para ouvir de graça."
+	description += cp.catDescEnd
 	lang, locale := countryMeta(country)
 	page := seoPage{
 		Country:     country,
@@ -755,7 +873,7 @@ func (s *Server) seoCategory(country, path string, cat *model.Category, songs []
 		Heading:     cat.Name,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.countryHomeURL(country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: cp.homeLabel},
 		},
 	}
 	items := make([]any, 0, len(songs))
@@ -803,42 +921,44 @@ func (s *Server) seoCategory(country, path string, cat *model.Category, songs []
 // never be indexed, because its content depends on client state.
 func (s *Server) seoAppPage(country, path string) seoPage {
 	lang, locale := countryMeta(country)
+	cp := seoText(country)
 	return seoPage{
 		Country:     country,
 		Lang:        lang,
 		Locale:      locale,
 		Path:        s.countryHomePath(country),
 		Title:       seoAppName,
-		Description: "Player web de música por categorias. Ouça o catálogo, monte playlists e recupere o que já tocou.",
+		Description: cp.appDesc,
 		OGType:      "website",
 		ImagePath:   "/icon-512.png",
 		ImageAlt:    seoAppName,
 		ImageW:      512,
 		ImageH:      512,
 		NoIndex:     true,
-		Links:       []seoLink{{URL: s.countryHomeURL(country), Label: "Início"}},
+		Links:       []seoLink{{URL: s.countryHomeURL(country), Label: cp.homeLabel}},
 	}
 }
 
 func (s *Server) seoNotFound(country, path string) seoPage {
 	lang, locale := countryMeta(country)
+	cp := seoText(country)
 	_ = path // the canonical of a 404 is the catalogue home, never the missing URL
 	return seoPage{
 		Country:     country,
 		Lang:        lang,
 		Locale:      locale,
 		Path:        s.countryHomePath(country),
-		Title:       "Página não encontrada | " + seoAppName,
-		Description: "Esta página não existe mais no Mi Ritmo. Volte ao início para ouvir o catálogo.",
+		Title:       cp.notFoundTitle,
+		Description: cp.notFoundDesc,
 		OGType:      "website",
 		ImagePath:   "/icon-512.png",
 		ImageAlt:    seoAppName,
 		ImageW:      512,
 		ImageH:      512,
 		NoIndex:     true,
-		Heading:     "Página não encontrada",
-		Intro:       "Esta página não existe mais. Volte ao início para ouvir o catálogo.",
-		Links:       []seoLink{{URL: s.countryHomeURL(country), Label: "Início"}},
+		Heading:     cp.notFoundHead,
+		Intro:       cp.notFoundIntro,
+		Links:       []seoLink{{URL: s.countryHomeURL(country), Label: cp.homeLabel}},
 	}
 }
 
@@ -1046,8 +1166,14 @@ func (s *Server) renderSEOHead(p seoPage) string {
 // JavaScript still get a heading, a summary and links to the catalogue.
 func (s *Server) renderSEOBody(p seoPage) string {
 	var b strings.Builder
+	notice := seoCopyPT.noscriptNotice
+	if p.Lang == "es" {
+		notice = seoCopyES.noscriptNotice
+	}
 	b.WriteString("<noscript>\n")
-	b.WriteString(`      <p>Você precisa habilitar o JavaScript para usar o Mi Ritmo.</p>`)
+	b.WriteString("      <p>")
+	b.WriteString(html.EscapeString(notice))
+	b.WriteString("</p>")
 	b.WriteString("\n")
 	if p.Heading != "" {
 		b.WriteString("      <h1>")

@@ -86,6 +86,8 @@ func TestMultiHostStaticSEOAndIsolation(t *testing.T) {
 	mxHTML := rec.Body.String()
 	for _, want := range []string{
 		`<html lang="es"`,
+		`<title>Mi Ritmo — música por categorías en México</title>`,
+		`Necesitas activar JavaScript para usar Mi Ritmo.`,
 		`<link rel="canonical" href="https://mxmiritmo.nuvexaia.online/"`,
 		`hreflang="pt-BR" href="https://brmiritmo.nuvexaia.online/"`,
 		`hreflang="es-MX" href="https://mxmiritmo.nuvexaia.online/"`,
@@ -97,6 +99,18 @@ func TestMultiHostStaticSEOAndIsolation(t *testing.T) {
 		if !strings.Contains(mxHTML, want) {
 			t.Fatalf("mx home missing %q", want)
 		}
+	}
+
+	// CO and BR home titles respect each host's UI language.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, hostReq(http.MethodGet, "comiritmo.nuvexaia.online", "/", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<title>Mi Ritmo — música por categorías en Colombia</title>`) {
+		t.Fatalf("co home title unexpected (%d): %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, hostReq(http.MethodGet, "brmiritmo.nuvexaia.online", "/", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<title>Mi Ritmo — player de música por categorias</title>`) {
+		t.Fatalf("br home title unexpected (%d): %s", rec.Code, rec.Body.String())
 	}
 
 	// 2. Country manifest is localized for MX.

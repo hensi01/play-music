@@ -107,6 +107,7 @@ test('subdomínio de país (MX) usa URL limpa, idioma espanhol, login /login e o
 
   await page.goto(`http://mx.localhost:${port}/`)
   await expect(page.locator('html')).toHaveAttribute('lang', 'es')
+  await expect(page).toHaveTitle('Mi Ritmo — música por categorías en México')
   expect(new URL(page.url()).pathname).toBe('/')
   await expect(page.locator('.sidebar-nav')).toContainText('Inicio')
   await expect(page.locator('.sidebar-nav')).toContainText('Tu biblioteca')
@@ -129,9 +130,10 @@ test('subdomínio de país (MX) usa URL limpa, idioma espanhol, login /login e o
   await page.getByRole('button', { name: 'Copiar enlace' }).click()
   expect(await page.evaluate(() => window.__copiedSongLink)).toBe(`http://mx.localhost:${port}/song/song-123`)
 
-  // Leaving detail route collapses pathname back to / (not /mx).
+  // Leaving detail route collapses pathname back to / (not /mx) and restores Spanish title.
   await page.locator('button:visible', { hasText: 'Inicio' }).first().click()
   await expect.poll(() => new URL(page.url()).pathname).toBe('/')
+  await expect(page).toHaveTitle('Mi Ritmo — música por categorías en México')
 
   // #/admin on a country subdomain must never open admin UI.
   await page.evaluate(() => { window.location.hash = '#/admin' })
