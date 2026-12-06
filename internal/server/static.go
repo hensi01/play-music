@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"play-music/internal/phone"
 	"play-music/internal/version"
 	"play-music/web"
 )
@@ -72,12 +73,17 @@ func (s *Server) handleStatic() http.Handler {
 		return bytes.ReplaceAll(body, []byte("__ASSET_VERSION__"), []byte(version.Version))
 	}
 
+	manifestDefault := substituted("manifest.webmanifest")
+	manifestES := localizedManifest(manifestDefault, "es",
+		"Mi Ritmo — música por categorías",
+		"Escucha el catálogo completo por categorías, crea listas de reproducción, da me gusta y continúa donde lo dejaste. Player web gratuito, sin instalación.")
+
 	// The service worker and the manifest also name assets by version, so they
 	// get the same substitution instead of a copy of the number. The content
 	// type travels with the name: these are its only two users.
 	versioned := map[string]versionedAsset{
 		"sw.js":                {body: substituted("sw.js"), contentType: "text/javascript; charset=utf-8"},
-		"manifest.webmanifest": {body: substituted("manifest.webmanifest"), contentType: "application/manifest+json"},
+		"manifest.webmanifest": {body: manifestDefault, contentType: "application/manifest+json"},
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +96,26 @@ func (s *Server) handleStatic() http.Handler {
 			p = "index.html"
 		}
 		w.Header().Set("Cache-Control", "no-cache")
+		if p == "healthz" {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
+
+		scope := s.resolveHost(r)
+		if scope.Kind == scopeUnknown {
+			if p == "index.html" && isLoopbackHost(r.Host) {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.Write([]byte("ok"))
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		if scope.Kind == scopeCountry && (p == "docs" || strings.HasPrefix(p, "docs/")) {
+			http.NotFound(w, r)
+			return
+		}
+
 		// Discovery files are generated from the catalogue and are not part of
 		// the API contract, so they are routed here rather than through the mux.
 		switch {
@@ -111,8 +137,12 @@ func (s *Server) handleStatic() http.Handler {
 			return
 		}
 		if asset, ok := versioned[p]; ok {
+			body := asset.body
+			if p == "manifest.webmanifest" && scope.Kind == scopeCountry && (scope.Country == "mx" || scope.Country == "co") {
+				body = manifestES
+			}
 			w.Header().Set("Content-Type", asset.contentType)
-			w.Write(asset.body)
+			w.Write(body)
 			return
 		}
 
@@ -129,11 +159,41 @@ func (s *Server) handleStatic() http.Handler {
 				http.NotFound(w, r)
 				return
 			}
+			if s.multiHost() {
+				if targetCountry, rest := splitCountryPath(r.URL.Path); targetCountry != "" {
+					if _, configured := s.cfg.CountryURLs[targetCountry]; configured {
+						target := s.cfg.OriginForCountry(targetCountry) + "/"
+						if len(rest) > 0 {
+							target += strings.Join(rest, "/")
+						}
+						if r.URL.RawQuery != "" {
+							target += "?" + r.URL.RawQuery
+						}
+						http.Redirect(w, r, target, http.StatusMovedPermanently)
+						return
+					}
+				}
+			}
 			s.writeSEOIndex(w, r, shellPrefix, between, shellSuffix)
 			return
 		}
 		fileServer.ServeHTTP(w, r)
 	})
+}
+
+func localizedManifest(base []byte, lang, name, description string) []byte {
+	var doc map[string]any
+	if err := json.Unmarshal(base, &doc); err != nil {
+		return base
+	}
+	doc["lang"] = lang
+	doc["name"] = name
+	doc["description"] = description
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return base
+	}
+	return out
 }
 
 // writeSEOIndex writes index.html with the per-URL head and noscript block.
@@ -148,7 +208,30 @@ func (s *Server) writeSEOIndex(w http.ResponseWriter, r *http.Request, prefix, b
 	if !htmlLangPattern.MatchString(lang) {
 		lang = "pt-BR"
 	}
+	scope := s.resolveHost(r)
+	mode := "legacy"
+	country := ""
+	countriesMap := map[string]string{}
+	switch scope.Kind {
+	case scopeMain:
+		mode = "main"
+		for _, c := range phone.Countries() {
+			if _, ok := s.cfg.CountryURLs[c.Code]; ok {
+				countriesMap[c.Code] = s.countryHomeURL(c.Code)
+			}
+		}
+	case scopeCountry:
+		mode = "country"
+		country = scope.Country
+	}
+	modeJSON, _ := json.Marshal(mode)
+	countryJSON, _ := json.Marshal(country)
+	countriesJSON, _ := json.Marshal(countriesMap)
+
 	prefix = bytes.ReplaceAll(prefix, []byte("__SEO_LANG__"), []byte(lang))
+	between = bytes.ReplaceAll(between, []byte("__APP_MODE__"), modeJSON)
+	between = bytes.ReplaceAll(between, []byte("__APP_COUNTRY__"), countryJSON)
+	between = bytes.ReplaceAll(between, []byte("__APP_COUNTRIES__"), countriesJSON)
 	var body bytes.Buffer
 	body.Grow(len(prefix) + len(between) + len(suffix) + 4096)
 	body.Write(prefix)

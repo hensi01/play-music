@@ -204,11 +204,14 @@ func adsSettingKey(country string) string {
 // auth middleware already resolved, which locks a signed-in client to their own
 // account country; an admin or a guest without a country may name one through
 // ?country= as well (X-Country is already folded into the context).
-func adCountry(r *http.Request, admin bool) (string, error) {
+func (s *Server) adCountry(r *http.Request, admin bool) (string, error) {
 	raw := ""
 	if admin {
 		raw = strings.TrimSpace(r.URL.Query().Get("country"))
 	} else {
+		if scope := s.resolveHost(r); scope.Kind == scopeCountry {
+			return scope.Country, nil
+		}
 		raw = store.CountryFromContext(r.Context())
 		if raw == "" {
 			// Admins are not scoped by optionalAuth (they need every catalog),
@@ -282,7 +285,7 @@ func (s *Server) statsFor(r *http.Request, country string, ids []string) (map[st
 // and merges the local delivery counters so the same screen can show whether a
 // creative is running.
 func (s *Server) handleAdminAds(w http.ResponseWriter, r *http.Request) {
-	country, err := adCountry(r, true)
+	country, err := s.adCountry(r, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -312,7 +315,7 @@ func (s *Server) handleAdminAds(w http.ResponseWriter, r *http.Request) {
 // handleAds serves the active ads of the listener's own catalog. Guests carry
 // the country through X-Country; signed-in clients inherit the account country.
 func (s *Server) handleAds(w http.ResponseWriter, r *http.Request) {
-	country, err := adCountry(r, false)
+	country, err := s.adCountry(r, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -449,7 +452,7 @@ func (s *Server) probeAds(ctx context.Context, country string, ads []adEntry) []
 }
 
 func (s *Server) handleSaveAds(w http.ResponseWriter, r *http.Request) {
-	country, err := adCountry(r, true)
+	country, err := s.adCountry(r, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -508,7 +511,7 @@ func entriesOf(ads []adEntry) []adminAdEntry {
 // posts here after the partner accepted the same event, so a failure is logged
 // and swallowed: the ad already played, and counting must never block it.
 func (s *Server) handleAdEvent(w http.ResponseWriter, r *http.Request) {
-	country, err := adCountry(r, false)
+	country, err := s.adCountry(r, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

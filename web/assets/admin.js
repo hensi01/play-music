@@ -371,7 +371,7 @@ function renderNotifications(wrap) {
   wrap.className = 'admin-section admin-notifications'
   const title = el('input', { class: 'form-input', placeholder: 'Título', 'aria-label': 'Título da notificação', maxlength: '120', required: true })
   const body = el('textarea', { class: 'form-input', placeholder: 'Mensagem', 'aria-label': 'Mensagem da notificação', maxlength: '500', required: true })
-  const link = el('input', { class: 'form-input', placeholder: 'Link HTTPS ou caminho do aplicativo (opcional)', 'aria-label': 'Link da notificação' })
+  const link = el('input', { class: 'form-input', placeholder: 'Link HTTPS ou caminho do catálogo (ex.: /song/ID) (opcional)', 'aria-label': 'Link da notificação' })
   const date = el('input', { class: 'form-input', type: 'datetime-local', 'aria-label': 'Data e hora do envio' })
   const repeat = el('input', { class: 'form-input', type: 'number', min: '1', max: '8760', step: '1', placeholder: 'Repetir a cada quantas horas? (opcional)', 'aria-label': 'Intervalo de repetição em horas' })
   const status = el('p', { role: 'status' })

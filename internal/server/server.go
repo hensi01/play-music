@@ -70,7 +70,7 @@ func (s *Server) routes() []route {
 
 		// Account.
 		{"GET /api/me", requireAuth(s.handleMe)},
-		{"GET /api/settings", optionalAuth(s.handleSettings)},
+		{"GET /api/settings", s.optionalAuthScope(s.handleSettings, true)},
 		{"GET /api/recommendations", optionalAuth(s.handleRecommendations)},
 		{"POST /api/me/listens", requireAuth(s.handleQualifiedListen)},
 		{"GET /api/queue", requireAuth(s.handleGetQueue)},
@@ -202,10 +202,27 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, adminOnly 
 // ?country= useless when they test another country's ads. Their requests fall
 // through to the guest branch, where an explicit ?country= wins.
 func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
+	return s.optionalAuthScope(next, false)
+}
+
+func (s *Server) optionalAuthScope(next http.HandlerFunc, allowMainGuest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		scope := s.resolveHost(r)
+		if scope.Kind == scopeUnknown {
+			writeError(w, http.StatusNotFound, "Não encontrado")
+			return
+		}
 		ctx := r.Context()
 		if token := s.auth.TokenFromRequest(r); token != "" {
 			if claims, err := s.auth.Parse(token); err == nil {
+				if scope.Kind == scopeCountry && (claims.IsAdmin || accountCountry(claims) != scope.Country) {
+					writeError(w, http.StatusUnauthorized, "Não autenticado")
+					return
+				}
+				if scope.Kind == scopeMain && !claims.IsAdmin {
+					writeError(w, http.StatusForbidden, "Acesse pelo endereço do seu país")
+					return
+				}
 				if s.auth.NeedsRefresh(claims) {
 					if fresh, rerr := s.auth.Sign(modelUserFromClaims(claims)); rerr == nil {
 						w.Header().Set(auth.HeaderName, fresh)
@@ -223,7 +240,13 @@ func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		if country := guestCountryFromRequest(r); country != "" {
+		if scope.Kind == scopeMain && !allowMainGuest {
+			writeError(w, http.StatusForbidden, "Acesse pelo endereço do seu país")
+			return
+		}
+		if scope.Kind == scopeCountry {
+			ctx = store.WithCountry(ctx, scope.Country)
+		} else if country := guestCountryFromRequest(r); country != "" {
 			ctx = store.WithCountry(ctx, country)
 		}
 		next(w, r.WithContext(ctx))
@@ -262,8 +285,21 @@ func guestCountryFromRequest(r *http.Request) string {
 // context and refreshes the token when past half its lifetime.
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		scope := s.resolveHost(r)
+		if scope.Kind == scopeUnknown {
+			writeError(w, http.StatusNotFound, "Não encontrado")
+			return
+		}
 		claims, ok := s.authenticate(w, r, false)
 		if !ok {
+			return
+		}
+		if scope.Kind == scopeCountry && (claims.IsAdmin || accountCountry(claims) != scope.Country) {
+			writeError(w, http.StatusUnauthorized, "Não autenticado")
+			return
+		}
+		if scope.Kind == scopeMain && !claims.IsAdmin {
+			writeError(w, http.StatusForbidden, "Acesse pelo endereço do seu país")
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
@@ -280,6 +316,9 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	apiKey := s.requireAdminAPIKey(next)
 	session := s.requireAdminSession(next)
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminHost(w, r) {
+			return
+		}
 		if r.Header.Get(apiKeyHeader) != "" {
 			apiKey(w, r)
 			return
@@ -290,6 +329,9 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) requireAdminSession(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdminHost(w, r) {
+			return
+		}
 		claims, ok := s.authenticate(w, r, true)
 		if !ok {
 			return

@@ -74,6 +74,8 @@ const messages = {
 
 function pathIsSpanish() {
   if (typeof window === 'undefined') return false
+  const hostCountry = window.__APP_CONFIG__?.country
+  if (hostCountry) return hostCountry === 'mx' || hostCountry === 'co'
   const first = String(window.location?.pathname || '').split('/').filter(Boolean)[0]?.toLowerCase()
   return first === 'mx' || first === 'co'
 }

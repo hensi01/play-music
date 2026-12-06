@@ -1,4 +1,4 @@
-import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, detectCountryFromPhone, getGuestCountry, setGuestCountry, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, decodeBase64URL } from './api.js'
+import { api, endpoints, artworkUrl, getToken, setToken, readAppConfig, applyPhoneMask, bindPhoneMask, phoneMask, formatPhoneDisplay, isValidPhoneForCountry, COUNTRIES, resolveCountrySlug, detectCountryFromPhone, getGuestCountry, setGuestCountry, getAppMode, getHostCountry, getCountryUrls, tokenUserId, tokenExpiry, isChatGPTBrowser, TOKEN_KEY, RERENDER_EVENT, UNAUTHORIZED_EVENT, PLAYLISTS_CHANGED_EVENT, decodeBase64URL } from './api.js'
 import { el } from './dom.js'
 import { fmtDuration, fmtDurationLong, pluralize } from './format.js'
 import * as player from './player.js'
@@ -165,6 +165,10 @@ function doLogout() {
   guestLoginOpen = false
   setToken(null)
   setAuth({ user: null })
+  if (getAppMode() === 'main') {
+    window.location.assign('/admin/login')
+    return
+  }
   navigate('/')
 }
 
@@ -189,14 +193,28 @@ const CANONICAL_KINDS = new Set(['song', 'album', 'artist', 'category'])
 // canonicalDetailPattern matches a server-rendered detail path. It is the only
 // shape of URL where leaving the page must rewrite the address bar.
 const canonicalDetailPattern = /^\/[a-zA-Z]{2}\/(song|album|artist|category)\/[^/]+\/?$/
+const hostDetailPattern = /^\/(song|album|artist|category)\/[^/]+\/?$/
+
+function isCanonicalDetailPath(pathname) {
+  return (getHostCountry() ? hostDetailPattern : canonicalDetailPattern).test(pathname)
+}
+
+function homePathForCountry() {
+  if (getHostCountry()) return '/'
+  const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
+  return `/${country}`
+}
 
 // canonicalPathFor returns the public path of a detail route, or null for a
-// browser-only route. Detail pages are real URLs (/br/song/<id>) so a shared or
-// refreshed link gets the server-rendered head; the app keeps them in the
-// address bar without reloading, so playback is not interrupted.
+// browser-only route. Detail pages are real URLs (/br/song/<id> in legacy mode,
+// /song/<id> on country subdomains) so a shared or refreshed link gets the
+// server-rendered head; the app keeps them in the address bar without reloading.
 function canonicalPathFor(to) {
   const match = String(to || '').match(/^\/(song|album|artist|category)\/([^/?#]+)(\?[^#]*)?$/)
   if (!match) return null
+  if (getHostCountry()) {
+    return `/${match[1]}/${match[2]}${match[3] || ''}`
+  }
   const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
   return `/${country}/${match[1]}/${match[2]}${match[3] || ''}`
 }
@@ -242,9 +260,8 @@ function navigate(to) {
   // the path back to the catalogue root so the address bar (and a refreshed
   // page) land on the canonical home instead of a detail path with a hash. The
   // detail's own query (?from=...) belongs to that page, so it is dropped too.
-  const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
-  if (canonicalDetailPattern.test(window.location.pathname)) {
-    window.history.replaceState({}, '', `/${country}`)
+  if (isCanonicalDetailPath(window.location.pathname)) {
+    window.history.replaceState({}, '', homePathForCountry())
   }
   window.location.hash = to
 }
@@ -407,8 +424,8 @@ function downloadButton(song) {
 async function copySongLink(songId) {
   // Copy the server-rendered URL, not the hash route: the canonical path is
   // what a crawler indexes and what a recipient's preview card describes.
-  const country = COUNTRIES[selectedCountry] ? selectedCountry : 'br'
-  const link = `${window.location.origin}/${country}/song/${encodeURIComponent(songId)}`
+  const prefix = getHostCountry() ? '' : `/${COUNTRIES[selectedCountry] ? selectedCountry : 'br'}`
+  const link = `${window.location.origin}${prefix}/song/${encodeURIComponent(songId)}`
   try {
     await navigator.clipboard.writeText(link)
     alert('Link copiado.')
@@ -606,6 +623,10 @@ const pages = {
 }
 
 async function renderAdminPage(container) {
+  if (getAppMode() === 'country') {
+    navigate('/')
+    return
+  }
   if (!auth.user) {
     window.location.assign('/admin/login')
     return
@@ -1880,11 +1901,12 @@ async function createPlaylist() {
 
 let loginMode = 'client' // client, register
 let guestLoginOpen = false
-let selectedCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
+const hostCountry = getHostCountry()
+let selectedCountry = hostCountry || resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
 setGuestCountry(selectedCountry)
 let draftPhone = ''
 
-if (!window.__pmPlatform.onAdminLogin() && ['/', '/index.html'].includes(window.location.pathname)) {
+if (!hostCountry && getAppMode() !== 'main' && !window.__pmPlatform.onAdminLogin() && ['/', '/index.html'].includes(window.location.pathname)) {
   window.history.replaceState({}, '', `/${selectedCountry}${window.location.search}${window.location.hash}`)
 }
 
@@ -1899,10 +1921,16 @@ function openLoginScreen(mode = 'client') {
 }
 
 // loginPathCountry reports the country of a /<country>/login or
-// /<country>/register URL. Each supported catalog has its own login page and
-// that page is the only place the country is chosen.
+// /<country>/register URL (or /login, /register on a country subdomain).
 function loginPathCountry() {
   const segments = String(window.location.pathname || '').split('/').filter(Boolean)
+  const hc = getHostCountry()
+  if (hc) {
+    if (segments.length === 1 && ['login', 'register'].includes(segments[0].toLowerCase())) {
+      return hc
+    }
+    return null
+  }
   if (segments.length !== 2) return null
   if (!['login', 'register'].includes(segments[1].toLowerCase())) return null
   return resolveCountrySlug(segments[0])
@@ -1969,7 +1997,7 @@ function renderLogin(container) {
   const phoneGroup = el(
     'div',
     { class: 'phone-input-group' },
-    el('span', { class: 'phone-dial-prefix', title: `${country.name} (/${country.slug})` }, country.dial),
+    el('span', { class: 'phone-dial-prefix', title: getHostCountry() ? country.name : `${country.name} (/${country.slug})` }, country.dial),
     phoneInput,
   )
   const maskHint = el('p', { class: 'phone-mask-hint' }, copy.formatHint(country))
@@ -1982,7 +2010,8 @@ function renderLogin(container) {
     onclick: () => {
       loginMode = loginMode === 'client' ? 'register' : 'client'
       if (loginPathCountry()) {
-        window.history.replaceState({}, '', `/${selectedCountry}/${loginMode === 'register' ? 'register' : 'login'}`)
+        const nextSeg = loginMode === 'register' ? 'register' : 'login'
+        window.history.replaceState({}, '', getHostCountry() ? `/${nextSeg}` : `/${selectedCountry}/${nextSeg}`)
       }
       render()
     },
@@ -2014,10 +2043,9 @@ function renderLogin(container) {
             setAuth({ user, loading: false })
           }
           draftPhone = ''
-          if (loginPathCountry()) {
-            window.location.assign(`/${selectedCountry}/`)
-            return
-          }
+          // setAuth() already called render(), which performs a single
+          // window.location.replace(...) when on a /login or /register path.
+          if (loginPathCountry()) return
           if (!parseHash().path.startsWith('/song/')) navigate('/')
         } catch (err) {
           errorEl.textContent = err instanceof Error ? err.message : copy.loginErr
@@ -2045,7 +2073,7 @@ function renderLogin(container) {
         if (loginPathCountry()) {
           // Country login pages are real paths; leave the page instead of a
           // no-op hash navigation.
-          window.location.assign(`/${selectedCountry}/`)
+          window.location.assign(getHostCountry() ? '/' : `/${selectedCountry}/`)
           return
         }
         const { path } = parseHash()
@@ -2116,6 +2144,40 @@ function renderAdminLogin(container) {
   ))
 }
 
+function renderCountrySelector(container) {
+  document.documentElement.lang = 'pt-BR'
+  document.title = 'Mi Ritmo — Escolha seu país'
+  const countryUrls = getCountryUrls()
+  const cards = Object.values(COUNTRIES)
+    .filter((c) => Boolean(countryUrls[c.code]))
+    .map((c) => el(
+      'a',
+      { class: 'country-selector-card', href: countryUrls[c.code] },
+      el('div', {},
+        el('p', { class: 'country-selector-name' }, c.name),
+        el('p', { class: 'country-selector-meta' }, `${c.lang === 'es' ? 'Español' : 'Português'} · ${c.dial}`),
+      ),
+      icon('next'),
+    ))
+
+  container.innerHTML = ''
+  container.append(
+    el('div', { class: 'login-screen' },
+      el('div', { class: 'login-box' },
+        el('div', { class: 'login-brand' },
+          icon('music'),
+          el('h1', {}, 'Mi Ritmo'),
+          el('p', {}, 'Escolha o catálogo do seu país para ouvir música grátis'),
+        ),
+        el('div', { class: 'country-selector-list' }, ...cards),
+        auth.user?.isAdmin
+          ? el('a', { class: 'login-admin-link', href: '/#/admin' }, 'Abrir painel administrativo')
+          : null,
+      ),
+    ),
+  )
+}
+
 let playlistsCache = []
 let menuOpen = false
 
@@ -2151,6 +2213,9 @@ function sidebarContent(onNavigate) {
       label,
     )
 
+  const isMainMode = getAppMode() === 'main'
+  const isCountryMode = getAppMode() === 'country'
+
   return el(
     'div',
     { class: 'sidebar-content' },
@@ -2163,35 +2228,44 @@ function sidebarContent(onNavigate) {
     el(
       'div',
       { class: 'sidebar-scroll' },
-      el(
-        'nav',
-        { class: 'sidebar-nav' },
-        nav('/', 'Início', 'home'),
-        nav('/search', 'Buscar', 'search'),
-        nav('/library', 'Sua Biblioteca', 'library'),
-        nav('/artists', 'Artistas', 'music'),
-        nav('/recommendations', 'Para você', 'heart'),
-        nav('/liked', 'Curtidas', 'heart'),
-        nav('/history', 'Histórico', 'clock'),
-        nav('/downloads', 'Downloads', 'download'),
-        auth.user?.isAdmin ? nav('/admin', 'Administração', 'settings') : null,
-      ),
-      el('div', { class: 'sidebar-playlists-label' }, el('span', {}, 'Playlists'), el('span', { html: icons.list })),
-      el(
-        'div',
-        { class: 'sidebar-playlists' },
-        !auth.user
-          ? el('p', { class: 'playlists-empty' }, 'Entre para criar playlists')
-          : (playlistsCache ?? []).length === 0
-            ? el('p', { class: 'playlists-empty' }, 'Nenhuma playlist ainda')
-            : playlistsCache.map((pl) =>
-                el(
-                  'button',
-                  { class: `playlist-link ${path === `/playlist/${pl.id}` ? 'active' : ''}`, onclick: () => { onNavigate?.(); navigate(`/playlist/${pl.id}`) } },
-                  pl.name,
-                ),
-              ),
-      ),
+      isMainMode
+        ? el(
+            'nav',
+            { class: 'sidebar-nav' },
+            auth.user?.isAdmin ? nav('/admin', 'Administração', 'settings') : null,
+            el('a', { class: 'nav-link', href: '/' }, icon('home'), 'Países'),
+          )
+        : el(
+            'nav',
+            { class: 'sidebar-nav' },
+            nav('/', 'Início', 'home'),
+            nav('/search', 'Buscar', 'search'),
+            nav('/library', 'Sua Biblioteca', 'library'),
+            nav('/artists', 'Artistas', 'music'),
+            nav('/recommendations', 'Para você', 'heart'),
+            nav('/liked', 'Curtidas', 'heart'),
+            nav('/history', 'Histórico', 'clock'),
+            nav('/downloads', 'Downloads', 'download'),
+            auth.user?.isAdmin && !isCountryMode ? nav('/admin', 'Administração', 'settings') : null,
+          ),
+      isMainMode ? null : el('div', { class: 'sidebar-playlists-label' }, el('span', {}, 'Playlists'), el('span', { html: icons.list })),
+      isMainMode
+        ? null
+        : el(
+            'div',
+            { class: 'sidebar-playlists' },
+            !auth.user
+              ? el('p', { class: 'playlists-empty' }, 'Entre para criar playlists')
+              : (playlistsCache ?? []).length === 0
+                ? el('p', { class: 'playlists-empty' }, 'Nenhuma playlist ainda')
+                : playlistsCache.map((pl) =>
+                    el(
+                      'button',
+                      { class: `playlist-link ${path === `/playlist/${pl.id}` ? 'active' : ''}`, onclick: () => { onNavigate?.(); navigate(`/playlist/${pl.id}`) } },
+                      pl.name,
+                    ),
+                  ),
+          ),
     ),
     el(
       'div',
@@ -2225,10 +2299,12 @@ function sidebarContent(onNavigate) {
 
 function mobileNavigation() {
   const { path } = parseHash()
-  const destinations = [
-    ['/', 'Início', 'home'], ['/search', 'Buscar', 'search'],
-    ['/library', 'Biblioteca', 'library'], ['/recommendations', 'Para você', 'heart'],
-  ]
+  const destinations = getAppMode() === 'main'
+    ? [['/admin', 'Administração', 'settings'], ['/settings', 'Configurações', 'settings']]
+    : [
+        ['/', 'Início', 'home'], ['/search', 'Buscar', 'search'],
+        ['/library', 'Biblioteca', 'library'], ['/recommendations', 'Para você', 'heart'],
+      ]
   return el('nav', { class: 'mobile-nav', 'aria-label': 'Navegação principal' },
     ...destinations.map(([to, label, ic]) => el('button', {
       class: `mobile-nav-item ${path === to ? 'active' : ''}`,
@@ -2570,10 +2646,17 @@ function accountCountrySlug() {
 }
 
 function render() {
+  const activeHostCountry = getHostCountry()
+  const mode = getAppMode()
+  if (activeHostCountry) {
+    selectedCountry = activeHostCountry
+    setGuestCountry(activeHostCountry)
+  }
+
   // Keep the UI on the account country while signed in, and make the address
   // bar agree so a shared link cannot pull the client into another catalog.
   const lockedCountry = accountCountrySlug()
-  if (lockedCountry) {
+  if (lockedCountry && !activeHostCountry) {
     if (selectedCountry !== lockedCountry) {
       selectedCountry = lockedCountry
       libData = null
@@ -2608,6 +2691,27 @@ function render() {
   }
 
   const currentRoute = parseHash().path
+  if (mode === 'main') {
+    if (currentRoute === '/admin' || currentRoute === '/settings') {
+      if (!auth.user) {
+        window.location.assign('/admin/login')
+        return
+      }
+      if (!auth.user.isAdmin) {
+        renderCountrySelector(root)
+        return
+      }
+    } else {
+      renderCountrySelector(root)
+      return
+    }
+  }
+
+  if (mode === 'country' && currentRoute === '/admin') {
+    navigate('/')
+    return
+  }
+
   const pathCountry = loginPathCountry()
   if (pathCountry && (auth.user || !guestLoginOpen)) {
     selectedCountry = pathCountry
@@ -2618,10 +2722,12 @@ function render() {
     if (auth.user) {
       // Signed-in users are locked to their account country; their login page
       // has nothing to offer.
-      window.location.replace(`/${selectedCountry}/`)
+      window.location.replace(activeHostCountry ? '/' : `/${selectedCountry}/`)
       return
     }
-    loginMode = String(window.location.pathname || '').split('/').filter(Boolean)[1]?.toLowerCase() === 'register' ? 'register' : 'client'
+    const segs = String(window.location.pathname || '').split('/').filter(Boolean)
+    const modeSeg = activeHostCountry ? segs[0] : segs[1]
+    loginMode = modeSeg?.toLowerCase() === 'register' ? 'register' : 'client'
     renderLogin(root)
     return
   }
@@ -2712,6 +2818,7 @@ function structuralKey() {
 }
 
 function renderPlayerBar() {
+  if (!barHost || !fullHost) return
   const { fullScreen } = player.getPlayerState()
   barHost.innerHTML = ''
   fullHost.innerHTML = ''
@@ -2877,7 +2984,7 @@ document.addEventListener('keydown', (e) => {
 })
 
 window.addEventListener('popstate', () => {
-  const nextCountry = resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
+  const nextCountry = getHostCountry() || resolveCountrySlug(window.location.pathname, window.location.hash) || getGuestCountry() || 'br'
   const changed = selectedCountry !== nextCountry
   selectedCountry = nextCountry
   setGuestCountry(selectedCountry)

@@ -20,14 +20,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	normalized, err := phone.NormalizeForCountry(req.Country, strings.TrimSpace(req.Phone))
+	countryInput, ok := s.enforceClientAuthCountry(w, r, req.Country)
+	if !ok {
+		return
+	}
+	normalized, err := phone.NormalizeForCountry(countryInput, strings.TrimSpace(req.Phone))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	ctx := r.Context()
-	country, err := phone.CountryCodeForInput(req.Country, req.Phone)
+	country, err := phone.CountryCodeForInput(countryInput, req.Phone)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

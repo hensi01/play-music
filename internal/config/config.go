@@ -1,11 +1,16 @@
 package config
 
 import (
+	"errors"
+	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"play-music/internal/phone"
 )
 
 type S3Config struct {
@@ -43,7 +48,17 @@ type Config struct {
 	// SiteURL é a URL pública canônica do app. Ela alimenta <link rel=canonical>,
 	// Open Graph, sitemap.xml, robots.txt e llms.txt; todas as URLs publicadas
 	// são absolutas. Sem ND_SITE_URL, usa o domínio de produção.
+	// Quando ND_COUNTRY_URLS está definida, SiteURL representa o domínio principal
+	// (painel administrativo + seletor de países).
 	SiteURL string
+
+	// CountryURLs mapeia código de país ("br", "mx", "co") para sua URL pública
+	// dedicada (ex.: "https://mxmiritmo.nuvexaia.online"). Quando não vazio,
+	// habilita o isolamento por subdomínio/host.
+	CountryURLs    map[string]string
+	CountryHosts   map[string]string
+	MainHost       string
+	CountryURLsErr error
 
 	// AdsHost é o host dos embeds de anúncio (o parceiro que serve as mídias).
 	// Fica no ambiente para trocar de parceiro sem alterar código; os embeds
@@ -187,6 +202,10 @@ func Load() *Config {
 		ttl = time.Hour
 	}
 
+	siteURL := normalizeSiteURL(firstSet(getenv("ND_SITE_URL"), DefaultSiteURL))
+	mainHost := hostFromOrigin(siteURL)
+	countryURLs, countryHosts, countryErr := parseCountryURLs(getenv("ND_COUNTRY_URLS"), mainHost)
+
 	return &Config{
 		PushProvider: getenv("PUSH_PROVIDER"), RelayBaseURL: getenv("RELAY_BASE_URL"), RelayAppID: getenv("RELAY_APP_ID"), RelayAppSecret: getenv("RELAY_APP_SECRET"), RelayVapidPublicKey: getenv("RELAY_VAPID_PUBLIC_KEY"),
 		AdminUsername: getenv("ND_ADMINUSERNAME"),
@@ -205,7 +224,11 @@ func Load() *Config {
 
 		FrontendBaseURL: getenv("ND_FRONTEND_BASEURL"),
 
-		SiteURL: normalizeSiteURL(firstSet(getenv("ND_SITE_URL"), DefaultSiteURL)),
+		SiteURL:        siteURL,
+		CountryURLs:    countryURLs,
+		CountryHosts:   countryHosts,
+		MainHost:       mainHost,
+		CountryURLsErr: countryErr,
 
 		AdsHost: firstSet(getenv("ND_ADS_HOST"), defaultAdsHost),
 
@@ -230,10 +253,160 @@ func normalizeSiteURL(raw string) string {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return DefaultSiteURL
 	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// MultiHostEnabled reports whether dedicated country origins are configured.
+func (c *Config) MultiHostEnabled() bool {
+	return c != nil && len(c.CountryURLs) > 0
+}
+
+// Validate checks configuration invariants that must fail fast at boot.
+func (c *Config) Validate() error {
+	if c == nil {
+		return errors.New("configuração ausente")
+	}
+	return c.CountryURLsErr
+}
+
+// SiteOrigin returns the configured public main origin without trailing slash.
+func (c *Config) SiteOrigin() string {
+	if c != nil && c.SiteURL != "" {
+		return strings.TrimRight(c.SiteURL, "/")
+	}
+	return DefaultSiteURL
+}
+
+// OriginForCountry returns the dedicated public origin of a country when
+// multi-host mode is enabled, falling back to SiteOrigin otherwise.
+func (c *Config) OriginForCountry(code string) string {
+	if c != nil && len(c.CountryURLs) > 0 {
+		if raw, ok := c.CountryURLs[code]; ok {
+			if norm, err := normalizeCountryOrigin(raw); err == nil {
+				return norm
+			}
+		}
+	}
+	return c.SiteOrigin()
+}
+
+// CountryHostsMap returns a host->country map built either during Load or
+// lazily from CountryURLs (for tests that build Config literals directly).
+func (c *Config) CountryHostsMap() map[string]string {
+	if c == nil || len(c.CountryURLs) == 0 {
+		return nil
+	}
+	if len(c.CountryHosts) == len(c.CountryURLs) {
+		return c.CountryHosts
+	}
+	out := make(map[string]string, len(c.CountryURLs))
+	for code, raw := range c.CountryURLs {
+		if norm, err := normalizeCountryOrigin(raw); err == nil {
+			if h := hostFromOrigin(norm); h != "" {
+				out[h] = code
+			}
+		}
+	}
+	return out
+}
+
+// ResolvedMainHost returns the lowercased host (plus optional port) of SiteURL.
+func (c *Config) ResolvedMainHost() string {
+	if c != nil && c.MainHost != "" {
+		return c.MainHost
+	}
+	return hostFromOrigin(c.SiteOrigin())
+}
+
+func hostFromOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Host))
+}
+
+func hostOnly(host string) (name string, hasPort bool) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if stripped, port, err := net.SplitHostPort(h); err == nil && port != "" {
+		return stripped, true
+	}
+	return h, false
+}
+
+func hostsCollide(a, b string) bool {
+	if a == b {
+		return true
+	}
+	na, pa := hostOnly(a)
+	nb, pb := hostOnly(b)
+	// When neither or only one specifies a port, the bare hostname is ambiguous.
+	if !pa || !pb {
+		return na == nb
+	}
+	return false
+}
+
+func normalizeCountryOrigin(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("URL inválida %q (use http:// ou https:// com domínio)", raw)
+	}
+	if p := strings.TrimRight(u.Path, "/"); p != "" {
+		return "", fmt.Errorf("URL de país %q não deve conter caminho (%q)", raw, p)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = ""
+	return u.String(), nil
+}
+
+func parseCountryURLs(raw, mainHost string) (map[string]string, map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil, nil
+	}
+	urls := make(map[string]string)
+	hosts := make(map[string]string)
+	for _, part := range strings.Split(trimmed, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			return nil, nil, fmt.Errorf("ND_COUNTRY_URLS inválida em %q (esperado país=https://host)", item)
+		}
+		country, valid := phone.ResolveCountry(k)
+		if !valid {
+			return nil, nil, fmt.Errorf("país não suportado em ND_COUNTRY_URLS: %q", strings.TrimSpace(k))
+		}
+		if _, dup := urls[country.Code]; dup {
+			return nil, nil, fmt.Errorf("país duplicado em ND_COUNTRY_URLS: %q", country.Code)
+		}
+		origin, err := normalizeCountryOrigin(v)
+		if err != nil {
+			return nil, nil, fmt.Errorf("ND_COUNTRY_URLS (%s): %w", country.Code, err)
+		}
+		h := hostFromOrigin(origin)
+		if hostsCollide(h, mainHost) {
+			return nil, nil, fmt.Errorf("ND_COUNTRY_URLS (%s): host %q conflita com ND_SITE_URL", country.Code, h)
+		}
+		if prev, dupHost := hosts[h]; dupHost {
+			return nil, nil, fmt.Errorf("ND_COUNTRY_URLS: host %q duplicado entre %s e %s", h, prev, country.Code)
+		}
+		urls[country.Code] = origin
+		hosts[h] = country.Code
+	}
+	if len(urls) == 0 {
+		return nil, nil, nil
+	}
+	return urls, hosts, nil
 }
 
 func (c *Config) ListenAddr() string {

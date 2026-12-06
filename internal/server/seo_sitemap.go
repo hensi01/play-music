@@ -68,7 +68,15 @@ type sitemapLocation struct {
 
 // handleRobots serves /robots.txt.
 func (s *Server) handleRobots(w http.ResponseWriter, r *http.Request) {
+	scope := s.resolveHost(r)
+	if scope.Kind == scopeUnknown {
+		http.NotFound(w, r)
+		return
+	}
 	site := s.siteURL()
+	if scope.Kind == scopeCountry {
+		site = s.countryOrigin(scope.Country)
+	}
 	var b strings.Builder
 	b.WriteString("# Mi Ritmo — player web de música por categorias\n")
 	b.WriteString("User-agent: *\n")
@@ -90,7 +98,15 @@ func (s *Server) handleRobots(w http.ResponseWriter, r *http.Request) {
 // systems that choose to read it. Google ignores the file, so it is published
 // as low-cost optionality, not as a ranking lever.
 func (s *Server) handleLlmsTxt(w http.ResponseWriter, r *http.Request) {
+	scope := s.resolveHost(r)
+	if scope.Kind == scopeUnknown {
+		http.NotFound(w, r)
+		return
+	}
 	site := s.siteURL()
+	if scope.Kind == scopeCountry {
+		site = s.countryOrigin(scope.Country)
+	}
 	var b strings.Builder
 	b.WriteString("# " + seoAppName + "\n\n")
 	b.WriteString("> Player web de música por categorias: catálogo completo, playlists, curtidas, histórico e recomendações.\n\n")
@@ -98,11 +114,16 @@ func (s *Server) handleLlmsTxt(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("O catálogo é gratuito para quem entra com o telefone; a audição sem conta também é liberada.\n\n")
 	b.WriteString("## Catálogos\n\n")
 	for _, c := range phone.Countries() {
-		b.WriteString(fmt.Sprintf("- [%s](%s/%s): catálogo de %s (%s)\n", c.Name, site, c.Code, c.Name, countryHreflang(c.Code)))
+		if s.multiHost() && s.cfg.CountryURLs[c.Code] == "" {
+			continue
+		}
+		b.WriteString(fmt.Sprintf("- [%s](%s): catálogo de %s (%s)\n", c.Name, s.countryHomeURL(c.Code), c.Name, countryHreflang(c.Code)))
 	}
 	b.WriteString("\n## Documentação\n\n")
 	b.WriteString("- [Sitemap](" + site + "/sitemap.xml)\n")
-	b.WriteString("- [API](" + site + "/docs/): referência OpenAPI dos endpoints públicos\n")
+	if scope.Kind != scopeCountry {
+		b.WriteString("- [API](" + s.siteURL() + "/docs/): referência OpenAPI dos endpoints públicos\n")
+	}
 	b.WriteString("\n## Notas\n\n")
 	b.WriteString("- Páginas de música, álbum, artista e categoria são renderizadas no servidor com dados estruturados schema.org (MusicRecording, MusicAlbum, MusicGroup, BreadcrumbList).\n")
 	b.WriteString("- Busca, biblioteca, configurações e painel administrativo não são indexáveis.\n")
@@ -111,12 +132,33 @@ func (s *Server) handleLlmsTxt(w http.ResponseWriter, r *http.Request) {
 
 // handleSitemapIndex serves /sitemap.xml.
 func (s *Server) handleSitemapIndex(w http.ResponseWriter, r *http.Request) {
+	scope := s.resolveHost(r)
+	if scope.Kind == scopeUnknown {
+		http.NotFound(w, r)
+		return
+	}
+	if scope.Kind == scopeMain {
+		writeXML(w, urlSet{
+			Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9",
+			URLs:  []sitemapEntry{{Loc: s.absURL("/")}},
+		})
+		return
+	}
 	if s.store == nil {
 		http.Error(w, "indisponível", http.StatusServiceUnavailable)
 		return
 	}
+	countries := phone.Countries()
+	if scope.Kind == scopeCountry {
+		c, ok := phone.ResolveCountry(scope.Country)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		countries = []phone.Country{c}
+	}
 	idx := sitemapIndex{Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9"}
-	for _, c := range phone.Countries() {
+	for _, c := range countries {
 		list, err := s.sitemapEntries(r, c.Code)
 		if err != nil {
 			s.log.Error("sitemap", "err", err, "country", c.Code)
@@ -131,7 +173,7 @@ func (s *Server) handleSitemapIndex(w http.ResponseWriter, r *http.Request) {
 		pages := (len(list) + sitemapMaxURLs - 1) / sitemapMaxURLs
 		for p := 1; p <= pages; p++ {
 			idx.Sitemaps = append(idx.Sitemaps, sitemapLocation{
-				Loc: s.absURL(fmt.Sprintf("/sitemaps/%s/%d.xml", c.Code, p)),
+				Loc: s.countryAbsURL(c.Code, fmt.Sprintf("/sitemaps/%s/%d.xml", c.Code, p)),
 			})
 		}
 	}
@@ -142,7 +184,16 @@ func (s *Server) handleSitemapIndex(w http.ResponseWriter, r *http.Request) {
 // sliced into 45k-URL files, well under the protocol ceiling of 50k URLs and
 // 50 MB per file.
 func (s *Server) handleSitemapCountry(w http.ResponseWriter, r *http.Request) {
+	scope := s.resolveHost(r)
 	country := r.PathValue("country")
+	if scope.Kind == scopeMain || scope.Kind == scopeUnknown {
+		http.NotFound(w, r)
+		return
+	}
+	if scope.Kind == scopeCountry && !strings.EqualFold(country, scope.Country) {
+		http.NotFound(w, r)
+		return
+	}
 	page, pageErr := strconv.Atoi(r.PathValue("page"))
 	// An unknown country or page is a 404: an empty sitemap would read as "this
 	// catalogue has no URLs" and invite deindexing.
@@ -177,7 +228,7 @@ func (s *Server) handleSitemapCountry(w http.ResponseWriter, r *http.Request) {
 // stable between the index and the children.
 func (s *Server) sitemapEntries(r *http.Request, country string) ([]sitemapEntry, error) {
 	ctx := store.WithCountry(r.Context(), country)
-	entries := []sitemapEntry{{Loc: s.absURL("/" + country)}}
+	entries := []sitemapEntry{{Loc: s.countryHomeURL(country)}}
 	mod := func(t time.Time) string {
 		if t.IsZero() {
 			return ""
@@ -208,14 +259,14 @@ func (s *Server) sitemapEntries(r *http.Request, country string) ([]sitemapEntry
 		if c.SongCount == 0 {
 			continue
 		}
-		entries = append(entries, sitemapEntry{Loc: s.absURL(detailPath(country, "category", c.ID))})
+		entries = append(entries, sitemapEntry{Loc: s.countryDetailURL(country, "category", c.ID)})
 	}
 	for _, a := range albums {
 		if a.SongCount == 0 {
 			continue
 		}
 		entries = append(entries, sitemapEntry{
-			Loc:     s.absURL(detailPath(country, "album", a.ID)),
+			Loc:     s.countryDetailURL(country, "album", a.ID),
 			LastMod: mod(a.CreatedAt),
 		})
 	}
@@ -223,11 +274,11 @@ func (s *Server) sitemapEntries(r *http.Request, country string) ([]sitemapEntry
 		if a.SongCount == 0 {
 			continue
 		}
-		entries = append(entries, sitemapEntry{Loc: s.absURL(detailPath(country, "artist", a.ID))})
+		entries = append(entries, sitemapEntry{Loc: s.countryDetailURL(country, "artist", a.ID)})
 	}
 	for _, song := range songs {
 		entries = append(entries, sitemapEntry{
-			Loc:     s.absURL(detailPath(country, "song", song.ID)),
+			Loc:     s.countryDetailURL(country, "song", song.ID),
 			LastMod: mod(song.UpdatedAt),
 		})
 	}

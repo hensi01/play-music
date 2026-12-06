@@ -86,6 +86,51 @@ func (s *Server) absURL(p string) string {
 	return s.siteURL() + p
 }
 
+func (s *Server) multiHost() bool {
+	return s.cfg != nil && s.cfg.MultiHostEnabled()
+}
+
+func (s *Server) countryOrigin(country string) string {
+	if country != "" && s.multiHost() {
+		return s.cfg.OriginForCountry(country)
+	}
+	return s.siteURL()
+}
+
+func (s *Server) countryHomePath(country string) string {
+	if s.multiHost() || country == "" {
+		return "/"
+	}
+	return "/" + country
+}
+
+func (s *Server) countryHomeURL(country string) string {
+	return s.countryOrigin(country) + s.countryHomePath(country)
+}
+
+func (s *Server) countryDetailPath(country, kind, id string) string {
+	if s.multiHost() {
+		return "/" + kind + "/" + url.PathEscape(id)
+	}
+	return "/" + country + "/" + kind + "/" + url.PathEscape(id)
+}
+
+func (s *Server) countryDetailURL(country, kind, id string) string {
+	return s.countryOrigin(country) + s.countryDetailPath(country, kind, id)
+}
+
+func (s *Server) countryAbsURL(country, p string) string {
+	return s.countryOrigin(country) + p
+}
+
+func (s *Server) pageAbsURL(p seoPage) string {
+	return s.countryAbsURL(p.Country, p.Path)
+}
+
+func (s *Server) websiteID(country string) string {
+	return s.countryOrigin(country) + "/#website"
+}
+
 // countryLang is the value of <html lang>, matching what app.js sets after the
 // first render: the UI language, not the regional variant.
 func countryLang(code string) string {
@@ -147,12 +192,49 @@ func countryArticle(code string) string {
 // the HTTP status the response must carry. A recognized detail page with an
 // unknown id is a real 404, never a 200 shell.
 func (s *Server) seoPageFor(r *http.Request) (seoPage, int) {
+	scope := s.resolveHost(r)
 	raw := r.URL.Path
 	// /index.html is the same document as the root, so it is described as the
 	// catalogue home instead of as an unindexable alias of it.
 	if raw == "/index.html" {
 		raw = "/"
 	}
+
+	switch scope.Kind {
+	case scopeUnknown:
+		return s.seoNotFound("", raw), http.StatusNotFound
+	case scopeMain:
+		segments := splitSegments(raw)
+		if len(segments) == 0 {
+			return s.seoMainSelector(), http.StatusOK
+		}
+		if segments[0] == "admin" && len(segments) <= 2 {
+			return s.seoAppPage("", raw), http.StatusOK
+		}
+		return s.seoNotFound("", raw), http.StatusNotFound
+	case scopeCountry:
+		country := scope.Country
+		segments := splitSegments(raw)
+		if len(segments) == 0 {
+			return s.seoHome(r, country, "/"), http.StatusOK
+		}
+		kind := segments[0]
+		if kind == "admin" {
+			return s.seoNotFound(country, raw), http.StatusNotFound
+		}
+		path := "/" + strings.Join(segments, "/")
+		if len(segments) != 2 {
+			if isPublicKind(kind) {
+				return s.seoNotFound(country, path), http.StatusNotFound
+			}
+			return s.seoAppPage(country, path), http.StatusOK
+		}
+		if !isPublicKind(kind) {
+			return s.seoAppPage(country, path), http.StatusOK
+		}
+		return s.seoDetail(r, country, kind, segments[1], path)
+	}
+
 	country, rest := splitCountryPath(raw)
 	if country == "" {
 		country = phone.DefaultCountry
@@ -293,16 +375,30 @@ func (s *Server) seoHome(r *http.Request, country, path string) seoPage {
 		page.Heading = seoAppName + " — " + name
 	}
 	page.ImagePath, page.ImageAlt, page.ImageW, page.ImageH = "/icon-512.png", seoAppName, 512, 512
-	for _, c := range phone.Countries() {
-		page.Alternates = append(page.Alternates, seoAlternate{Lang: countryHreflang(c.Code), Href: s.absURL("/" + c.Code)})
+	if s.multiHost() {
+		for _, c := range phone.Countries() {
+			if _, ok := s.cfg.CountryURLs[c.Code]; ok {
+				page.Alternates = append(page.Alternates, seoAlternate{Lang: countryHreflang(c.Code), Href: s.countryHomeURL(c.Code)})
+			}
+		}
+		page.Alternates = append(page.Alternates, seoAlternate{Lang: "x-default", Href: s.absURL("/")})
+	} else {
+		for _, c := range phone.Countries() {
+			page.Alternates = append(page.Alternates, seoAlternate{Lang: countryHreflang(c.Code), Href: s.absURL("/" + c.Code)})
+		}
+		page.Alternates = append(page.Alternates, seoAlternate{Lang: "x-default", Href: s.absURL("/" + phone.DefaultCountry)})
 	}
-	page.Alternates = append(page.Alternates, seoAlternate{Lang: "x-default", Href: s.absURL("/" + phone.DefaultCountry)})
 
+	homeURL := s.countryHomeURL(country)
+	orgURL := s.absURL("/" + phone.DefaultCountry)
+	if s.multiHost() {
+		orgURL = s.absURL("/")
+	}
 	page.Graph = []any{
 		map[string]any{
 			"@type":       "WebSite",
-			"@id":         s.absURL("/#website"),
-			"url":         s.absURL(path),
+			"@id":         s.websiteID(country),
+			"url":         homeURL,
 			"name":        seoAppName,
 			"description": description,
 			"inLanguage":  lang,
@@ -312,15 +408,15 @@ func (s *Server) seoHome(r *http.Request, country, path string) seoPage {
 			"@type": "Organization",
 			"@id":   s.absURL("/#organization"),
 			"name":  seoAppName,
-			"url":   s.absURL("/" + phone.DefaultCountry),
+			"url":   orgURL,
 			"logo":  map[string]any{"@type": "ImageObject", "url": s.absURL("/icon-512.png")},
 		},
 		map[string]any{
 			"@type":      "WebPage",
-			"@id":        s.absURL(path) + "#page",
-			"url":        s.absURL(path),
+			"@id":        s.countryAbsURL(country, path) + "#page",
+			"url":        s.countryAbsURL(country, path),
 			"name":       title,
-			"isPartOf":   map[string]any{"@id": s.absURL("/#website")},
+			"isPartOf":   map[string]any{"@id": s.websiteID(country)},
 			"inLanguage": lang,
 		},
 	}
@@ -328,10 +424,48 @@ func (s *Server) seoHome(r *http.Request, country, path string) seoPage {
 	return page
 }
 
+func (s *Server) seoMainSelector() seoPage {
+	description := "Escolha seu país para ouvir o catálogo completo do Mi Ritmo: Brasil, México ou Colômbia."
+	page := seoPage{
+		Lang:        "pt-BR",
+		Locale:      "pt_BR",
+		Path:        "/",
+		Title:       seoAppName + " — Escolha seu país",
+		Description: description,
+		OGType:      "website",
+		ImagePath:   "/icon-512.png",
+		ImageAlt:    seoAppName,
+		ImageW:      512,
+		ImageH:      512,
+		Heading:     seoAppName,
+		Intro:       description,
+	}
+	for _, c := range phone.Countries() {
+		if _, ok := s.cfg.CountryURLs[c.Code]; !ok {
+			continue
+		}
+		href := s.countryHomeURL(c.Code)
+		page.Alternates = append(page.Alternates, seoAlternate{Lang: countryHreflang(c.Code), Href: href})
+		page.Links = append(page.Links, seoLink{URL: href, Label: c.Name})
+	}
+	page.Alternates = append(page.Alternates, seoAlternate{Lang: "x-default", Href: s.absURL("/")})
+	page.Graph = []any{
+		map[string]any{
+			"@type":       "WebSite",
+			"@id":         s.absURL("/#website"),
+			"url":         s.absURL("/"),
+			"name":        seoAppName,
+			"description": description,
+			"inLanguage":  "pt-BR",
+		},
+	}
+	return page
+}
+
 // seoHomeLinks lists the catalogue sections a non-JavaScript crawler can follow.
 func (s *Server) seoHomeLinks(r *http.Request, country string) []seoLink {
 	links := []seoLink{
-		{URL: s.absURL("/" + country), Label: "Início"},
+		{URL: s.countryHomeURL(country), Label: "Início"},
 	}
 	if s.store == nil {
 		return links
@@ -345,7 +479,7 @@ func (s *Server) seoHomeLinks(r *http.Request, country string) []seoLink {
 			if c.SongCount == 0 {
 				continue
 			}
-			links = append(links, seoLink{URL: s.absURL(detailPath(country, "category", c.ID)), Label: c.Name})
+			links = append(links, seoLink{URL: s.countryDetailURL(country, "category", c.ID), Label: c.Name})
 		}
 	}
 	if albums, err := s.store.GetAlbums(ctx); err == nil {
@@ -356,7 +490,7 @@ func (s *Server) seoHomeLinks(r *http.Request, country string) []seoLink {
 			if a.SongCount == 0 {
 				continue
 			}
-			links = append(links, seoLink{URL: s.absURL(detailPath(country, "album", a.ID)), Label: albumLabel(a)})
+			links = append(links, seoLink{URL: s.countryDetailURL(country, "album", a.ID), Label: albumLabel(a)})
 		}
 	}
 	return links
@@ -395,28 +529,28 @@ func (s *Server) seoSong(country, path string, song *model.Song) seoPage {
 		Heading:     song.Title,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.absURL("/" + country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: "Início"},
 		},
 	}
 	if song.AlbumID != "" {
-		page.Links = append(page.Links, seoLink{URL: s.absURL(detailPath(country, "album", song.AlbumID)), Label: "Álbum " + song.Album})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "album", song.AlbumID), Label: "Álbum " + song.Album})
 	}
 	if song.ArtistID != "" {
-		page.Links = append(page.Links, seoLink{URL: s.absURL(detailPath(country, "artist", song.ArtistID)), Label: "Artista " + artist})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "artist", song.ArtistID), Label: "Artista " + artist})
 	}
 
 	recording := map[string]any{
 		"@type":      "MusicRecording",
-		"@id":        s.absURL(path) + "#recording",
+		"@id":        s.countryAbsURL(country, path) + "#recording",
 		"name":       song.Title,
-		"url":        s.absURL(path),
+		"url":        s.countryAbsURL(country, path),
 		"inLanguage": lang,
 	}
 	if artist != "" && artist != store.UnknownArtist {
 		group := map[string]any{"@type": "MusicGroup", "name": artist}
 		if song.ArtistID != "" {
-			group["@id"] = s.absURL(detailPath(country, "artist", song.ArtistID)) + "#artist"
-			group["url"] = s.absURL(detailPath(country, "artist", song.ArtistID))
+			group["@id"] = s.countryDetailURL(country, "artist", song.ArtistID) + "#artist"
+			group["url"] = s.countryDetailURL(country, "artist", song.ArtistID)
 		}
 		recording["byArtist"] = group
 	}
@@ -426,8 +560,8 @@ func (s *Server) seoSong(country, path string, song *model.Song) seoPage {
 			album["datePublished"] = fmt.Sprintf("%d", song.Year)
 		}
 		if song.AlbumID != "" {
-			album["@id"] = s.absURL(detailPath(country, "album", song.AlbumID)) + "#album"
-			album["url"] = s.absURL(detailPath(country, "album", song.AlbumID))
+			album["@id"] = s.countryDetailURL(country, "album", song.AlbumID) + "#album"
+			album["url"] = s.countryDetailURL(country, "album", song.AlbumID)
 		}
 		recording["inAlbum"] = album
 	}
@@ -440,12 +574,12 @@ func (s *Server) seoSong(country, path string, song *model.Song) seoPage {
 	}
 
 	crumbs := []any{
-		listItem(1, seoAppName, s.absURL("/"+country)),
-		listItem(2, song.Title, s.absURL(path)),
+		listItem(1, seoAppName, s.countryHomeURL(country)),
+		listItem(2, song.Title, s.countryAbsURL(country, path)),
 	}
 	page.Graph = []any{
 		recording,
-		breadcrumbs(s.absURL(path), crumbs),
+		breadcrumbs(s.countryAbsURL(country, path), crumbs),
 	}
 	return page
 }
@@ -488,31 +622,31 @@ func (s *Server) seoAlbum(country, path string, album *model.Album, songs []mode
 		Heading:     album.Name,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.absURL("/" + country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: "Início"},
 		},
 	}
 	if album.ArtistID != "" {
-		page.Links = append(page.Links, seoLink{URL: s.absURL(detailPath(country, "artist", album.ArtistID)), Label: "Artista " + artist})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "artist", album.ArtistID), Label: "Artista " + artist})
 	}
 	for _, song := range songs {
 		if len(page.Links) >= seoMaxLinks {
 			break
 		}
-		page.Links = append(page.Links, seoLink{URL: s.absURL(detailPath(country, "song", song.ID)), Label: trackLabel(song)})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "song", song.ID), Label: trackLabel(song)})
 	}
 
 	musicAlbum := map[string]any{
 		"@type":      "MusicAlbum",
-		"@id":        s.absURL(path) + "#album",
+		"@id":        s.countryAbsURL(country, path) + "#album",
 		"name":       album.Name,
-		"url":        s.absURL(path),
+		"url":        s.countryAbsURL(country, path),
 		"inLanguage": lang,
 	}
 	if artist != "" && artist != store.UnknownArtist {
 		group := map[string]any{"@type": "MusicGroup", "name": artist}
 		if album.ArtistID != "" {
-			group["@id"] = s.absURL(detailPath(country, "artist", album.ArtistID)) + "#artist"
-			group["url"] = s.absURL(detailPath(country, "artist", album.ArtistID))
+			group["@id"] = s.countryDetailURL(country, "artist", album.ArtistID) + "#artist"
+			group["url"] = s.countryDetailURL(country, "artist", album.ArtistID)
 		}
 		musicAlbum["byArtist"] = group
 	}
@@ -528,7 +662,7 @@ func (s *Server) seoAlbum(country, path string, album *model.Album, songs []mode
 			"@type":    "MusicRecording",
 			"position": i + 1,
 			"name":     song.Title,
-			"url":      s.absURL(detailPath(country, "song", song.ID)),
+			"url":      s.countryDetailURL(country, "song", song.ID),
 		})
 	}
 	if len(tracks) > 0 {
@@ -537,9 +671,9 @@ func (s *Server) seoAlbum(country, path string, album *model.Album, songs []mode
 
 	page.Graph = []any{
 		musicAlbum,
-		breadcrumbs(s.absURL(path), []any{
-			listItem(1, seoAppName, s.absURL("/"+country)),
-			listItem(2, album.Name, s.absURL(path)),
+		breadcrumbs(s.countryAbsURL(country, path), []any{
+			listItem(1, seoAppName, s.countryHomeURL(country)),
+			listItem(2, album.Name, s.countryAbsURL(country, path)),
 		}),
 	}
 	return page
@@ -571,28 +705,28 @@ func (s *Server) seoArtist(country, path string, artist *model.Artist, songs []m
 		Heading:     artist.Name,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.absURL("/" + country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: "Início"},
 		},
 	}
 	for _, song := range songs {
 		if len(page.Links) >= seoMaxLinks {
 			break
 		}
-		page.Links = append(page.Links, seoLink{URL: s.absURL(detailPath(country, "song", song.ID)), Label: trackLabel(song)})
+		page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "song", song.ID), Label: trackLabel(song)})
 	}
 
 	group := map[string]any{
 		"@type":      "MusicGroup",
-		"@id":        s.absURL(path) + "#artist",
+		"@id":        s.countryAbsURL(country, path) + "#artist",
 		"name":       artist.Name,
-		"url":        s.absURL(path),
+		"url":        s.countryAbsURL(country, path),
 		"inLanguage": lang,
 	}
 	page.Graph = []any{
 		group,
-		breadcrumbs(s.absURL(path), []any{
-			listItem(1, seoAppName, s.absURL("/"+country)),
-			listItem(2, artist.Name, s.absURL(path)),
+		breadcrumbs(s.countryAbsURL(country, path), []any{
+			listItem(1, seoAppName, s.countryHomeURL(country)),
+			listItem(2, artist.Name, s.countryAbsURL(country, path)),
 		}),
 	}
 	return page
@@ -621,13 +755,13 @@ func (s *Server) seoCategory(country, path string, cat *model.Category, songs []
 		Heading:     cat.Name,
 		Intro:       description,
 		Links: []seoLink{
-			{URL: s.absURL("/" + country), Label: "Início"},
+			{URL: s.countryHomeURL(country), Label: "Início"},
 		},
 	}
 	items := make([]any, 0, len(songs))
 	for i, song := range songs {
 		if len(page.Links) < seoMaxLinks {
-			page.Links = append(page.Links, seoLink{URL: s.absURL(detailPath(country, "song", song.ID)), Label: trackLabel(song)})
+			page.Links = append(page.Links, seoLink{URL: s.countryDetailURL(country, "song", song.ID), Label: trackLabel(song)})
 		}
 		if i >= seoMaxListItems {
 			continue
@@ -635,18 +769,18 @@ func (s *Server) seoCategory(country, path string, cat *model.Category, songs []
 		items = append(items, map[string]any{
 			"@type":    "ListItem",
 			"position": i + 1,
-			"url":      s.absURL(detailPath(country, "song", song.ID)),
+			"url":      s.countryDetailURL(country, "song", song.ID),
 			"name":     song.Title,
 		})
 	}
 	collection := map[string]any{
 		"@type":       "CollectionPage",
-		"@id":         s.absURL(path) + "#page",
-		"url":         s.absURL(path),
+		"@id":         s.countryAbsURL(country, path) + "#page",
+		"url":         s.countryAbsURL(country, path),
 		"name":        title,
 		"description": description,
 		"inLanguage":  lang,
-		"isPartOf":    map[string]any{"@id": s.absURL("/#website")},
+		"isPartOf":    map[string]any{"@id": s.websiteID(country)},
 	}
 	if len(items) > 0 {
 		collection["mainEntity"] = map[string]any{
@@ -657,9 +791,9 @@ func (s *Server) seoCategory(country, path string, cat *model.Category, songs []
 	}
 	page.Graph = []any{
 		collection,
-		breadcrumbs(s.absURL(path), []any{
-			listItem(1, seoAppName, s.absURL("/"+country)),
-			listItem(2, cat.Name, s.absURL(path)),
+		breadcrumbs(s.countryAbsURL(country, path), []any{
+			listItem(1, seoAppName, s.countryHomeURL(country)),
+			listItem(2, cat.Name, s.countryAbsURL(country, path)),
 		}),
 	}
 	return page
@@ -673,7 +807,7 @@ func (s *Server) seoAppPage(country, path string) seoPage {
 		Country:     country,
 		Lang:        lang,
 		Locale:      locale,
-		Path:        "/" + country,
+		Path:        s.countryHomePath(country),
 		Title:       seoAppName,
 		Description: "Player web de música por categorias. Ouça o catálogo, monte playlists e recupere o que já tocou.",
 		OGType:      "website",
@@ -682,7 +816,7 @@ func (s *Server) seoAppPage(country, path string) seoPage {
 		ImageW:      512,
 		ImageH:      512,
 		NoIndex:     true,
-		Links:       []seoLink{{URL: s.absURL("/" + country), Label: "Início"}},
+		Links:       []seoLink{{URL: s.countryHomeURL(country), Label: "Início"}},
 	}
 }
 
@@ -693,7 +827,7 @@ func (s *Server) seoNotFound(country, path string) seoPage {
 		Country:     country,
 		Lang:        lang,
 		Locale:      locale,
-		Path:        "/" + country,
+		Path:        s.countryHomePath(country),
 		Title:       "Página não encontrada | " + seoAppName,
 		Description: "Esta página não existe mais no Mi Ritmo. Volte ao início para ouvir o catálogo.",
 		OGType:      "website",
@@ -704,7 +838,7 @@ func (s *Server) seoNotFound(country, path string) seoPage {
 		NoIndex:     true,
 		Heading:     "Página não encontrada",
 		Intro:       "Esta página não existe mais. Volte ao início para ouvir o catálogo.",
-		Links:       []seoLink{{URL: s.absURL("/" + country), Label: "Início"}},
+		Links:       []seoLink{{URL: s.countryHomeURL(country), Label: "Início"}},
 	}
 }
 
@@ -810,7 +944,8 @@ func trimTo(s string, max int) string {
 // titles and descriptions come from the catalogue, which is user-supplied data.
 func (s *Server) renderSEOHead(p seoPage) string {
 	var b strings.Builder
-	canonical := s.absURL(p.Path)
+	canonical := s.pageAbsURL(p)
+	imageURL := s.countryAbsURL(p.Country, p.ImagePath)
 	esc := html.EscapeString
 
 	b.WriteString("<title>")
@@ -860,7 +995,7 @@ func (s *Server) renderSEOHead(p seoPage) string {
 		writeMeta("og:url", canonical)
 	}
 	if p.ImagePath != "" {
-		writeMeta("og:image", s.absURL(p.ImagePath))
+		writeMeta("og:image", imageURL)
 		writeMeta("og:image:alt", p.ImageAlt)
 		if p.ImageW > 0 {
 			writeMeta("og:image:width", fmt.Sprint(p.ImageW))
@@ -889,7 +1024,7 @@ func (s *Server) renderSEOHead(p seoPage) string {
 	b.WriteString("\" />\n")
 	if p.ImagePath != "" {
 		b.WriteString(`    <meta name="twitter:image" content="`)
-		b.WriteString(esc(s.absURL(p.ImagePath)))
+		b.WriteString(esc(imageURL))
 		b.WriteString("\" />\n")
 	}
 

@@ -82,8 +82,23 @@ async function errorMessage(res, fallback) {
   return fallback instanceof Error ? fallback : new Error(fallback)
 }
 
+export function getAppMode() {
+  return readAppConfig().mode || 'legacy'
+}
+
+export function getHostCountry() {
+  const code = readAppConfig().country || ''
+  return COUNTRIES[code] ? code : null
+}
+
+export function getCountryUrls() {
+  return readAppConfig().countries || {}
+}
+
 export function getGuestCountry() {
   if (typeof window === 'undefined') return 'br'
+  const host = getHostCountry()
+  if (host) return host
   const slug = resolveCountrySlug(window.location?.pathname, window.location?.hash)
   if (slug) return slug
   try {

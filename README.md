@@ -45,7 +45,8 @@ preencha os valores reais):
 | `ND_STREAM_URL_TTL` | Validade das URLs assinadas do MinIO (padrão `1h`, máximo `168h`) |
 | `ND_REDIS_ENABLED`, `ND_REDIS_URL` | Cache opcional de artwork (fallback: disco) |
 | `ND_FRONTEND_BASEURL` | URL base da API vista pelo navegador (injetada em `index.html` → `window.__APP_CONFIG__.baseURL`). Vazia = mesmo domínio do frontend |
-| `ND_SITE_URL` | URL pública canônica do app, sem barra final (padrão `https://miritmo.nuvexaia.online`). Alimenta `<link rel=canonical>`, Open Graph, `sitemap.xml`, `robots.txt` e `llms.txt`; em local/preview, aponte para a origem real |
+| `ND_SITE_URL` | URL pública canônica do app, sem barra final (padrão `https://miritmo.nuvexaia.online`). Alimenta `<link rel=canonical>`, Open Graph, `sitemap.xml`, `robots.txt` e `llms.txt`; quando `ND_COUNTRY_URLS` estiver definida, fica exclusivo para o painel admin e seletor de país |
+| `ND_COUNTRY_URLS` | Mapa opcional de domínios dedicados por país (`br=https://brmiritmo.nuvexaia.online,mx=https://mxmiritmo.nuvexaia.online,co=https://comiritmo.nuvexaia.online`). Separa os usuários por subdomínio e isola o painel admin em `ND_SITE_URL` |
 | `ND_ADS_HOST` | Host do parceiro que serve os criativos de anúncio (padrão `ads.nuvexaia.online`). É o único host aceito no painel, tanto em `/embed/…` (player do parceiro) quanto em uma URL direta de imagem; também é o destino das chamadas de impressão/clique |
 | `ND_ADS_VERIFY_DISABLED` | `true` desliga a conferência "o criativo ainda existe?" feita ao salvar anúncios (útil em redes fechadas e nos testes; padrão `false`) |
 | `ND_SCANNER_SCHEDULE` | Agendamento da varredura (ex.: `@every 1h`) |
@@ -116,6 +117,31 @@ Admin (JWT + `is_admin`):
 - `POST /api/admin/albums/{id}/photo` (multipart `photo`, máx 15MB),
   `DELETE /api/admin/albums/{id}/photo` (volta à capa embutida)
 - `POST /api/scan` (varredura manual)
+
+## Separação por subdomínios na Coolify
+
+Para que cada país tenha seu próprio subdomínio de usuários mantendo o painel administrativo exclusivamente no domínio principal em **uma única instância** do `play-music`:
+
+1. **DNS (Cloudflare ou provedor DNS)**: crie registros `A`/`CNAME` apontando para o servidor da Coolify para os quatro domínios de nível 1:
+   - `miritmo.nuvexaia.online` (domínio principal: seletor de países em `/` + painel admin em `/admin` e `/admin/login`)
+   - `brmiritmo.nuvexaia.online` (catálogo do Brasil)
+   - `mxmiritmo.nuvexaia.online` (catálogo do México)
+   - `comiritmo.nuvexaia.online` (catálogo da Colômbia)
+2. **Coolify → Application → General → Domains**: cadastre todos os domínios separados por vírgula apontando para a mesma porta `4533`:
+   `https://miritmo.nuvexaia.online,https://brmiritmo.nuvexaia.online,https://mxmiritmo.nuvexaia.online,https://comiritmo.nuvexaia.online`
+3. **Coolify → Environment Variables**:
+   ```env
+   ND_SITE_URL=https://miritmo.nuvexaia.online
+   ND_COUNTRY_URLS=br=https://brmiritmo.nuvexaia.online,mx=https://mxmiritmo.nuvexaia.online,co=https://comiritmo.nuvexaia.online
+   ND_FRONTEND_BASEURL=
+   ```
+4. **Coolify → Health Check**: use `/healthz` na porta `4533`.
+5. **Cloudflare (se proxy ativo)**: mantenha **SSL/TLS = Full (strict)** para evitar loop de redirecionamento com o Traefik da Coolify.
+
+Com `ND_COUNTRY_URLS` ativa:
+- Nos subdomínios de país, `/admin`, `/admin/login`, `/auth/admin/login`, `/api/admin/*` e `/docs/` retornam `404`, e o catálogo, login (`/login`), SEO, `sitemap.xml`, `robots.txt`, `manifest.webmanifest` e Web Push ficam isolados por origem.
+- No domínio principal, `/` exibe o seletor de países e o painel administrativo + APIs admin (inclusive `music-down-play`) continuam em `/admin`, `/admin/login` e `/api/admin/*`.
+- Links antigos com prefixo (`/{país}/...`) respondem com `301` para o subdomínio correspondente sem prefixo.
 
 ## SEO
 

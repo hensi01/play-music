@@ -27,6 +27,10 @@ func main() {
 	cfg := config.Load()
 	logger := newLogger(cfg.LogLevel)
 	slog.SetDefault(logger)
+	if err := cfg.Validate(); err != nil {
+		logger.Error("configuração inválida", "err", err)
+		os.Exit(1)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

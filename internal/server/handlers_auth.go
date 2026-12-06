@@ -23,14 +23,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Phone == "" {
+		if s.resolveHost(r).Kind == scopeCountry {
+			writeError(w, http.StatusBadRequest, "Use o acesso de clientes com seu telefone")
+			return
+		}
+		if !s.requireAdminHost(w, r) {
+			return
+		}
 		s.loginAdmin(w, r, req)
+		return
+	}
+	countryInput, ok := s.enforceClientAuthCountry(w, r, req.Country)
+	if !ok {
 		return
 	}
 	if req.Username != "" || req.Password != "" {
 		writeError(w, http.StatusBadRequest, "Use o acesso de clientes com seu telefone")
 		return
 	}
-	normalized, err := phone.NormalizeForCountry(req.Country, req.Phone)
+	normalized, err := phone.NormalizeForCountry(countryInput, req.Phone)
 	if err != nil {
 		if errors.Is(err, phone.ErrUnsupportedCountry) {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -39,7 +50,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Telefone não cadastrado")
 		return
 	}
-	country, err := phone.CountryCodeForInput(req.Country, req.Phone)
+	country, err := phone.CountryCodeForInput(countryInput, req.Phone)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -53,6 +64,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminHost(w, r) {
+		return
+	}
 	var req loginRequest
 	if !decodeJSON(w, r, &req) {
 		return
